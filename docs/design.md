@@ -238,8 +238,11 @@ Channel strips: fader, pan, sends (in Large and Full), mute, solo, arm.
 
 ### 6.7 Browser (Browse)
 Live's browser: its places, folders, Collections (colour tags) and Recents.
-- Tap selects (and previews), a double tap loads (a folder: opens it). The wheel walks the list (Shift: a page), a
-  press loads, + goes into a folder, - out of it.
+- Tap selects (and previews). A double tap or a wheel press opens what holds more (a folder, a pack, a device with
+  its presets) and loads a leaf (a preset, a sample, a plug-in); the action row's **Load** loads the selected entry,
+  also a device itself. The wheel walks the list (Shift: a page), + goes into a folder, - out of it.
+- A load goes onto the selected track, as Live loads onto its selected track; Live itself adds a track when the entry
+  does not fit it (an instrument on an audio track), and that track becomes the selected one.
 - **Search**: an on-screen keyboard; the results stay tappable.
 - **Load to New Track**: a new MIDI or audio track after the selected one, with the entry loaded.
 - **Swap** (Shift + Program Edit): the Browser on the selected device's presets; Load replaces the device, Previous

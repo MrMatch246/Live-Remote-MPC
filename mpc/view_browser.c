@@ -5,9 +5,10 @@
  * columns of the path, the next folder's content shown as soon as a folder is selected. Push's browser look x 4/3.
  * The MPC owns the cursor and asks the script for windows of a listing, so the wheel never waits for the network;
  * missing rows are drawn as placeholders until they arrive (a lost reply is asked for again).
- *   Hardware: wheel = entry (Shift: a page), + = into, - = out, wheel press = open a folder / load (commit), Q-Link 1
+ *   Hardware: wheel = entry (Shift: a page), + = into, - = out, wheel press = open what holds more (a folder, a device
+ *   with presets) / load a leaf (commit), Q-Link 1
  *   = preview volume, Q-Link 2 = jump by initial; Shift + - / + = previous / next preset or sample, from any view.
- *   Touch: tap = select (and preview), double tap = load (a folder: open), a vertical drag scrolls a column (a list
+ *   Touch: tap = select (and preview), double tap = as the wheel press, a vertical drag scrolls a column (a list
  *   has no range to select), the search field opens the keyboard.
  * Search: while typing, the keyboard and the results take the whole height (the frame's Full layout, given back on
  * Done), the results stay tappable. Hardware typing: the wheel walks the keys (Shift: up / down a row), the press
@@ -254,11 +255,13 @@ static int br_out(void) {   /* -: 1 when it went out of a column */
     model_dirty = 1;
     return 1;
 }
-static void br_activate(void) {   /* wheel press / double tap: load what loads, open what only opens */
+static void br_activate(void) {   /* wheel press / double tap: open what holds more, load what is a leaf. An entry that
+                                      is both (a device with its presets, as Meld) opens: its default loads by the action
+                                      row's Load (Shift + wheel press), never by passing through it */
     if (br.depth == 0) { if (br.sel[0] == 0) br_kbd(1, 1); else br_into(); return; }
     struct br_ent *e = br_cur();
     if (!e) return;
-    if (e->flags & 2) br_load(); else if (e->flags & 1) br_into();
+    if (e->flags & 1) br_into(); else if (e->flags & 2) br_load();
 }
 
 /* ---- keyboard ---- */
@@ -730,13 +733,13 @@ static const char *const brw_help[] = {
     "=Browser", "",
     "#On the screen", "",
     "Tap", "select an entry (and preview it)",
-    "Tap twice", "load it; a folder: open it",
+    "Tap twice", "a folder or a device with presets: open it; else load it",
     "Drag a column", "scroll it",
     "Search", "the field or the button: a keyboard; the results stay tappable",
     "Collections, Recents", "Live's colour tags; what was loaded from here",
     "#Wheel and keys", "",
     "Wheel", "the list (Shift: a page)",
-    "Wheel press", "load; a folder: open it",
+    "Wheel press", "a folder or a device with presets: open it; else load it",
     "+", "into the folder or the results",
     "-", "out of the folder (from a search's folder: back to the results)",
     "Shift + Program Edit", "Swap: the Browser on the selected device's presets",
@@ -748,7 +751,7 @@ static const char *const brw_help[] = {
     "#Q-Links", "",
     "Q-Links", "Preview Volume (Shift: fine), Jump: the next / previous initial",
     "#Action row", "",
-    "Load", "load the entry (Swap: Replace)",
+    "Load", "load the entry, also a device that holds presets (its default; Swap: Replace)",
     "Load to New Track", "load it into a new MIDI or audio track after the selected one",
     "Search", "the keyboard",
     "Preview", "preview on selection on / off",
