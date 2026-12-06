@@ -6,6 +6,3 @@ __pycache__/
 .DS_Store
 .idea/
 install/core/setup
-# the test suites stay local (not part of the repository)
-test/
-helper/test/

@@ -16,7 +16,7 @@
 #include <linux/input.h>
 #include <ucontext.h>
 #else
-#include "../test/host_compat.h"
+#include "host_compat.h"
 #endif
 #include <errno.h>
 #include <stdarg.h>
