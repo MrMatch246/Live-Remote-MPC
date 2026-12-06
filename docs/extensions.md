@@ -42,7 +42,7 @@ Each **tool** (`lrx_tool`) names its extension point, its parameters and its fun
 | `id`, `name`, `info` | stable id; the list's and the undo step's name ("Transform: Strum"); one line under it |
 | `point` | `LRX_TRANSFORM`, `LRX_GENERATE`, `LRX_PADS`, `LRX_PERFORM` or `LRX_PAGE` |
 | `flags` | `LRX_T_RANDOM` (uses the seed: the host offers Re-roll), `LRX_T_NEEDS_NOTES` |
-| `params`, `nparams` | its parameters, declared (below); up to 32 |
+| `params`, `nparams` | its parameters, declared (below); up to 64 |
 | `create`, `destroy` | optional: an instance per use of the tool |
 | `run` | Transform / Generate: compute the notes |
 | `format` | optional: a value as text |
@@ -51,6 +51,7 @@ Each **tool** (`lrx_tool`) names its extension point, its parameters and its fun
 | `title` | optional: the undo step's name after the point ("Melody Gen: Bass") |
 | `status` | optional: one line of state under the tool's name ("Progression 2 of 5") |
 | `pads`, `perform`, `page` | the other points' functions |
+| `applied` | optional: the result was applied, with the notes as written (a tool may keep a history); not called on Cancel |
 
 ## 3. Parameters
 Declared, never drawn by the extension (`lrx_param`): `id` (stable: stored values name it), `name`, `kind`, `min`,
@@ -64,9 +65,11 @@ Declared, never drawn by the extension (`lrx_param`): `id` (stable: stored value
 | `LRX_BUTTON` | none | a button; a tap, or a touch on its Q-Link, calls `button()` |
 
 Flags: `LRX_P_BIPOLAR` (drawn from the middle), `LRX_P_EXP` (exponential turns), `LRX_P_NOTE` (shown as a note name),
-`LRX_P_BEATS` (shown as a note value: 1/16, 1/8T, 1 bar), `LRX_P_HIDDEN`, `LRX_P_RESEED` (a change is a new roll).
+`LRX_P_BEATS` (shown as a note value: 1/16, 1/8T, 1 bar), `LRX_P_HIDDEN`, `LRX_P_RESEED` (a change is a new roll),
+`LRX_P_PER_SET` (the value belongs to the open Set: kept in the Set's state, e.g. a drum note mapping).
 Consecutive shown parameters with the same `bank` name share a Q-Link bank of four; Erase + a Q-Link sets the
-default. The host remembers each tool's values on the MPC (`extdata/params.conf`) and opens it with them next time.
+default. The host remembers each tool's values on the MPC (`extdata/params.conf`; `LRX_P_PER_SET` ones in the Set's
+state) and opens it with them next time.
 
 ## 4. Extension points
 

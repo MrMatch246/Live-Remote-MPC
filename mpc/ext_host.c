@@ -30,7 +30,7 @@
 
 #define XH_MAXEXT 16
 #define XH_MAXTOOLS 128
-#define XH_MAXP 32
+#define XH_MAXP 64
 #define XH_MAXIN 4096
 #define XH_MAXOUT 8192
 #ifndef XH_EXT_DIR
@@ -130,6 +130,9 @@ static int32_t xh_state_write(void *h, int32_t scope, const char *key, const voi
     return 0;
 }
 static void xs_rerun(void);
+static void xs_result(int32_t n);
+static void *xs_inst_of(int ti);   /* the open session's instance of tool ti, else NULL */
+static void xh_set_params_load(struct xh_tool *t);
 static void ui_offline_flash(void);   /* ui.c */
 static void xh_changed(void *h) { (void)h; xs_rerun(); }
 static void xh_log(void *h, const char *msg) { fprintf(stderr, "extension %s: %s\n", xh_ext[(int)(intptr_t)h].m->id, msg ? msg : ""); }
@@ -273,19 +276,30 @@ static void xh_unload_all(void) {
     for (int i = 0; i < xh_next; i++) if (xh_ext[i].m->unload) { xh_in_ext = i; xh_ext[i].m->unload(); xh_in_ext = -1; }
 }
 
-/* ---- the tools' remembered values: extdata/params.conf, "<extension id>/<tool id>/<parameter id> <value>" ---- */
+/* ---- the tools' remembered values: extdata/params.conf, "<extension id>/<tool id>/<parameter id> <value>", and the
+ * tool used last for each point, "last.<point>/<extension id>/<tool id> 1" (the lists open on it) ---- */
+static int xh_last[LRX_PAGE + 1] = {-1, -1, -1, -1, -1, -1};
 static void xh_params_load(void) {
     const char *d = xh_dir(1); if (!d) return;
     char p[300]; snprintf(p, sizeof p, "%s/params.conf", d);
     FILE *f = fopen(p, "r"); if (!f) return;
     char k[200]; double v;
-    while (fscanf(f, "%199s %lf", k, &v) == 2)
+    while (fscanf(f, "%199s %lf", k, &v) == 2) {
+        int pt = -1, off = 0;
+        if (sscanf(k, "last.%d/%n", &pt, &off) == 1 && off > 0 && pt >= 0 && pt <= LRX_PAGE) {
+            for (int t = 0; t < xh_ntool; t++) {
+                char id[200]; snprintf(id, sizeof id, "%s/%s", xh_ext[xh_tool[t].ext].m->id, xh_tool[t].t->id);
+                if (!strcmp(k + off, id) && xh_tool[t].t->point == pt) xh_last[pt] = t;
+            }
+            continue;
+        }
         for (int t = 0; t < xh_ntool; t++) {
             const char *eid = xh_ext[xh_tool[t].ext].m->id; size_t el = strlen(eid), tl = strlen(xh_tool[t].t->id);
             if (strncmp(k, eid, el) || k[el] != '/' || strncmp(k + el + 1, xh_tool[t].t->id, tl) || k[el + 1 + tl] != '/') continue;
             for (int i = 0; i < xh_tool[t].t->nparams; i++)
                 if (!strcmp(k + el + tl + 2, xh_tool[t].t->params[i].id)) xh_tool[t].v[i] = xh_pclamp(&xh_tool[t].t->params[i], v);
         }
+    }
     fclose(f);
 }
 static void xh_params_save(void) {
@@ -293,9 +307,12 @@ static void xh_params_save(void) {
     mkdir(d, 0755);
     char p[300], tmp[310]; snprintf(p, sizeof p, "%s/params.conf", d); snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) return;
+    for (int pt = 0; pt <= LRX_PAGE; pt++)
+        if (xh_last[pt] >= 0 && xh_last[pt] < xh_ntool)
+            fprintf(f, "last.%d/%s/%s 1\n", pt, xh_ext[xh_tool[xh_last[pt]].ext].m->id, xh_tool[xh_last[pt]].t->id);
     for (int t = 0; t < xh_ntool; t++)
         for (int i = 0; i < xh_tool[t].t->nparams; i++)
-            if (xh_tool[t].t->params[i].kind != LRX_BUTTON)
+            if (xh_tool[t].t->params[i].kind != LRX_BUTTON && !(xh_tool[t].t->params[i].flags & LRX_P_PER_SET))
                 fprintf(f, "%s/%s/%s %.6g\n", xh_ext[xh_tool[t].ext].m->id, xh_tool[t].t->id, xh_tool[t].t->params[i].id, xh_tool[t].v[i]);
     if (fclose(f) == 0) rename(tmp, p); else unlink(tmp);
 }
@@ -313,7 +330,7 @@ static void xh_format(int ti, int p, double v, char *b, size_t n) {
     const struct xh_tool *t = &xh_tool[ti]; const lrx_param *pp = &t->t->params[p];
     if (t->t->format) {
         xh_in_ext = t->ext;
-        int32_t r = t->t->format(NULL, p, v, b, (int32_t)n);
+        int32_t r = t->t->format(xs_inst_of(ti), p, v, b, (int32_t)n);
         xh_in_ext = -1;
         if (r > 0) { b[n - 1] = 0; return; }
     }
@@ -370,6 +387,7 @@ static struct {
 static int xs_sid_next;
 
 static int xs_active(void) { return xs.open; }
+static void *xs_inst_of(int ti) { return xs.open && xs.tool == ti ? xs.inst : NULL; }
 static int xs_dirty_live(void) { return xs.open && (xs.wrote || xs.sent_seq > 0) && !xs.ending; }   /* Live has a result */
 static const struct xh_tool *xs_t(void) { return xs.tool >= 0 && xs.tool < xh_ntool ? &xh_tool[xs.tool] : NULL; }
 static void xs_name_now(void) {
@@ -421,9 +439,19 @@ static void xs_ranges(void) {
 }
 static int xs_is_drum(void) { return xs.track == tp.sel && pd.have; }
 /* run the tool on the input; the result is xs.out (and drawn at once) */
+static void xs_context(lrx_context *cp);
 static void xs_run(void) {
     const struct xh_tool *t = xs_t();
     if (!t) return;
+    lrx_context c; xs_context(&c);
+    lrx_note in[XH_MAXIN]; memcpy(in, xs.in, sizeof in[0] * (size_t)xs.nin);   /* the tool gets a copy: the input stays */
+    xh_in_ext = t->ext; lr_stage = "extension";
+    int32_t n = t->t->run(xs.inst, &c, in, xs.nin, xs.out, XH_MAXOUT);
+    xh_in_ext = -1;
+    xs_result(n);
+}
+static void xs_context(lrx_context *cp) {   /* what the tool is told: the clip, the Set, the track, the run */
+    const struct xh_tool *t = xs_t();
     lrx_context c; memset(&c, 0, sizeof c);
     c.size = sizeof c; c.point = xs.point; c.target = xs.target;
     c.clip_length = xs.clip_length; c.loop_start = xs.loop_start; c.loop_end = xs.loop_end; c.looping = xs.looping;
@@ -435,11 +463,11 @@ static void xs_run(void) {
     if (xs.track >= 0 && xs.track < song.nt) { c.track_name = song.t[xs.track].name; c.track_color = song.t[xs.track].color; }
     else c.track_name = "";
     c.is_drum = xs_is_drum(); c.track_index = xs.track;
-    c.seed = xs.seed; c.values = t->v; c.nvalues = t->t->nparams;
-    lrx_note in[XH_MAXIN]; memcpy(in, xs.in, sizeof in[0] * (size_t)xs.nin);   /* the tool gets a copy: the input stays */
-    xh_in_ext = t->ext; lr_stage = "extension";
-    int32_t n = t->t->run(xs.inst, &c, in, xs.nin, xs.out, XH_MAXOUT);
-    xh_in_ext = -1;
+    c.seed = xs.seed; c.values = t ? t->v : NULL; c.nvalues = t ? t->t->nparams : 0;
+    *cp = c;
+}
+static void xs_result(int32_t n) {   /* run()'s answer: checked, kept, drawn */
+    const struct xh_tool *t = xs_t();
     xs.failed = n < 0;
     xs.why[0] = 0;
     if (n < 0) {
@@ -539,6 +567,8 @@ static void xs_pick_tool(int ti) {
     }
     xs_tool_close();
     xs.tool = ti;
+    xh_last[xs.point] = ti;
+    xh_set_params_load(&xh_tool[ti]);   /* the values that belong to this Set */
     const struct xh_tool *t = &xh_tool[ti];
     if (t->t->create) { xh_in_ext = t->ext; xs.inst = t->t->create(&xh_hosts[t->ext], t->t); xh_in_ext = -1; }
 #ifdef LR_HOST
@@ -549,6 +579,23 @@ static void xs_pick_tool(int ti) {
     xs_begin_now();
     xs_run();
 }
+/* parameters kept per Set (LRX_P_PER_SET): in the extension's Set state, "param.<tool id>.<parameter id>" */
+static void xh_param_key(const struct xh_tool *t, int p, char *b, size_t n) { snprintf(b, n, "param.%s.%s", t->t->id, t->t->params[p].id); }
+static void xh_set_params_load(struct xh_tool *t) {
+    for (int p = 0; p < t->t->nparams; p++) {
+        if (!(t->t->params[p].flags & LRX_P_PER_SET)) continue;
+        char k[160]; xh_param_key(t, p, k, sizeof k);
+        double v; char kk[200]; snprintf(kk, sizeof kk, "%s", k);
+        for (char *c = kk; *c; c++) if (!(isalnum((unsigned char)*c) || *c == '.' || *c == '_' || *c == '-')) *c = '_';
+        t->v[p] = xh_state_read((void *)(intptr_t)t->ext, LRX_SET, kk, &v, sizeof v) == (int32_t)sizeof v ? xh_pclamp(&t->t->params[p], v)
+                                                                                                  : xh_pclamp(&t->t->params[p], t->t->params[p].def);
+    }
+}
+static void xh_set_param_save(const struct xh_tool *t, int p) {
+    char kk[200]; xh_param_key(t, p, kk, sizeof kk);
+    for (char *c = kk; *c; c++) if (!(isalnum((unsigned char)*c) || *c == '.' || *c == '_' || *c == '-')) *c = '_';
+    xh_state_write((void *)(intptr_t)t->ext, LRX_SET, kk, &t->v[p], sizeof t->v[p]);
+}
 static void xs_param_set(int p, double v) {
     struct xh_tool *t = xs.tool >= 0 ? &xh_tool[xs.tool] : NULL;
     if (!t || p < 0 || p >= t->t->nparams || xs.ending) return;
@@ -556,19 +603,22 @@ static void xs_param_set(int p, double v) {
     double nv = xh_pclamp(pp, v);
     if (nv == t->v[p]) return;
     t->v[p] = nv;
+    if (pp->flags & LRX_P_PER_SET) xh_set_param_save(t, p);
     if (pp->flags & LRX_P_RESEED) xs.seed = xs.seed * 1103515245u + 12345u;
     xs_run();
 }
 static void xs_button(int p) {
     struct xh_tool *t = xs.tool >= 0 ? &xh_tool[xs.tool] : NULL;
     if (!t || p < 0 || p >= t->t->nparams || !t->t->button || xs.ending) return;
-    lrx_context c; memset(&c, 0, sizeof c); c.size = sizeof c; c.point = xs.point; c.target = xs.target; c.seed = xs.seed;
-    c.values = t->v; c.nvalues = t->t->nparams; c.track_index = xs.track;
-    c.root = pr_root; c.nscale = pr_niv; for (int i = 0; i < pr_niv && i < 12; i++) c.scale[i] = pr_iv[i];
+    lrx_context c; xs_context(&c);
+    double was[XH_MAXP]; memcpy(was, t->v, sizeof was);
     xh_in_ext = t->ext;
     int r = t->t->button(xs.inst, p, &c, t->v);
     xh_in_ext = -1;
-    for (int i = 0; i < t->t->nparams; i++) t->v[i] = xh_pclamp(&t->t->params[i], t->v[i]);
+    for (int i = 0; i < t->t->nparams; i++) {   /* (a button may set other values) */
+        t->v[i] = xh_pclamp(&t->t->params[i], t->v[i]);
+        if ((t->t->params[i].flags & LRX_P_PER_SET) && t->v[i] != was[i]) xh_set_param_save(t, i);
+    }
     if (r) xs_run(); else xs_changed();
 }
 static void xs_reroll(void) { if (xs.tool < 0 || xs.ending) return; xs.seed = xs.seed * 1103515245u + 12345u; if (!xs.seed) xs.seed = 1; xs_run(); }
@@ -697,6 +747,11 @@ static void xs_line(const char *l) {
         int applied = !strncmp(l + 2 + k, "apply", 5);
         char b[120]; snprintf(b, sizeof b, applied ? "Applied: %.100s" : "Discarded: %.100s", xs.name);
         toast(b);
+        const struct xh_tool *t = xs_t();
+        if (applied && t && t->t->size >= offsetof(lrx_tool, applied) + sizeof t->t->applied && t->t->applied) {
+            lrx_context c; xs_context(&c);   /* the tool may keep what it made (a history) */
+            xh_in_ext = t->ext; t->t->applied(xs.inst, &c, xs.out, xs.nout); xh_in_ext = -1;
+        }
         xs_finish_local(applied);
     } else if (!strcmp(what, "stale")) {   /* the clip changed in Live meanwhile: read it again, the tool starts afresh */
         int point = xs.point;

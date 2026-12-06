@@ -48,6 +48,16 @@ static void xs_show_result(void) {
         p->props = 1; p->prob = o->prob; p->vdev = o->vel_dev; p->rvel = o->rel_vel;
     }
     pr.n = n; pr_cur = -1;
+    if (xs.nout && pr_fitted) {   /* a result out of sight (another part, another range of pitches): rows on it */
+        int lo = 127, hi = 0, seen = 0, top = pr_ri(pr_top), bottom = top - pr_rows() + 1;
+        for (int i = 0; i < xs.nout; i++) {
+            int r = pr_ri(xs.out[i].pitch);
+            if (xs.out[i].pitch < lo) lo = xs.out[i].pitch;
+            if (xs.out[i].pitch > hi) hi = xs.out[i].pitch;
+            if (r <= top && r >= bottom) seen = 1;
+        }
+        if (!seen) { pr_build_rows(); pr_set_top_row((pr_ri(lo) + pr_ri(hi)) / 2 + pr_rows() / 2); }
+    }
     pr_changed();
 }
 static void xs_changed(void) { ct_dirty = 1; xs_show_result(); ui_dirty_view(&vw_clip); model_dirty = 1; }
@@ -87,7 +97,8 @@ static int ct_tools_step(int from, int d) {   /* the point's next / previous too
 static void ct_enter_tab(int point) {   /* the tab chosen: its list, on the tool used last if it is this point's */
     cl_tool_shown(point);
     ct_list = !(xs.open && xs.tool >= 0 && xs.point == point);
-    if (ct_sel < 0 || ct_sel >= xh_ntool || xh_tool[ct_sel].t->point != point) ct_sel = ct_tools_first(point);
+    if (ct_sel < 0 || ct_sel >= xh_ntool || xh_tool[ct_sel].t->point != point)   /* the tool used last, else the first */
+        ct_sel = xh_last[point] >= 0 && xh_tool[xh_last[point]].t->point == point ? xh_last[point] : ct_tools_first(point);
 }
 static int ct_pick(int ti) {   /* a tool from the list: the session begins (or goes on with another tool) */
     if (ti < 0 || ti >= xh_ntool) return 0;

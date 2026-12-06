@@ -81,7 +81,9 @@ enum lrx_param_flags {
     LRX_P_NOTE = 1 << 2,      /* the value is a MIDI pitch: shown as a note name (C3) */
     LRX_P_BEATS = 1 << 3,     /* the value is a length in beats: shown as a note value (1/16, 1/8T, 1 bar) */
     LRX_P_HIDDEN = 1 << 4,    /* not shown now (a tool's mode hides what does not apply); see lrx_tool.visible */
-    LRX_P_RESEED = 1 << 5     /* a change of this parameter is a new roll (a fresh seed) */
+    LRX_P_RESEED = 1 << 5,    /* a change of this parameter is a new roll (a fresh seed) */
+    LRX_P_PER_SET = 1 << 6    /* the value belongs to the open Live Set: the host keeps it in the Set's state (never in
+                                 the Set) and opens the tool with it in that Set (e.g. a drum note mapping) */
 };
 typedef struct lrx_param {
     const char *id;           /* stable identifier: stored values name it; never reused for another meaning */
@@ -208,7 +210,7 @@ typedef struct lrx_tool {
     int32_t point;              /* enum lrx_point */
     int32_t flags;              /* enum lrx_tool_flags */
     const lrx_param *params;
-    int32_t nparams;            /* up to 32 */
+    int32_t nparams;            /* up to 64 */
     /* an instance per open use (NULL: run gets inst NULL). The host creates it when the tool is chosen and destroys
      * it when the tool is closed. */
     void *(*create)(const lrx_host *host, const struct lrx_tool *tool);
@@ -231,6 +233,9 @@ typedef struct lrx_tool {
     const lrx_pad_ops *pads;
     const lrx_perform_ops *perform;
     const lrx_page_ops *page;
+    /* optional (Transform / Generate): the result was applied (Apply, or leaving with Apply); notes as written. A tool
+     * may keep them (a history of what it made). Not called on Cancel. */
+    void (*applied)(void *inst, const lrx_context *ctx, const lrx_note *notes, int32_t n);
 } lrx_tool;
 
 /* ---- the manifest ---- */
