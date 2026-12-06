@@ -5,10 +5,8 @@
  * scale's degrees in a rainbow with the piano's black keys darker, or other schemes (Settings > Pad Colours), a
  * playing note white on every pad of it (pads_degree_rgb); Pad Bank A-D = the root's octave C1 / C2 / C3 / C4).
  * Track, while Track Mute is held: the pads are 16 tracks around the selected one, a tap mutes (Shift: solo); Track
- * Mute pressed without touching a pad mutes the selected track. Every pad is lit in every mode.
- * Steps, while the Clip view's notes are focused (Step Seq): the pads are 16 steps (sixteenths) of one pitch (the
- * last pad played, else the selected note's); a tap adds / removes the note, a held step selects its note so the
- * Q-Links edit it (position, pitch, length, velocity); Pad Bank A-D = bars 1-4; the step under the playhead is white.
+ * Mute pressed without touching a pad mutes the selected track. Every pad is lit in every mode. The Clip view changes
+ * nothing here: while a clip is edited the pads play, as everywhere else.
  * Launch, while Grid (Shift + Main) is held or latched by a double press (or the Session's "Launch Pads"), whatever
  * the screen shows: a 4 x 4 window of the Session grid in Live's state colours (view_session.c), a tap launches /
  * stops / records like Live's button there, Pad Bank A-D = the 4 scenes of the selected scene's 16.
@@ -46,8 +44,6 @@ static int pads_repeat(void) { return pads_repeat_held || pads_repeat_latch; }
 enum { PLY_4THS, PLY_3RDS, PLY_SEQ, PLY_N };
 static const char *const pads_layout_names[PLY_N] = {"4ths", "3rds", "Sequential"};
 static int pads_layout = PLY_4THS;
-static int pads_step_pitch = -1;          /* Steps: the pitch the steps are of */
-static const struct viewdef vw_clip;       /* view_clip.c */
 /* In Key / Chromatic (the Notes page) and the piano roll's Key (the Clip view's action row, pr_keyv in lrmpc.c) are two
  * states; Settings > Pads follow Key links them: then the pads take the piano roll's Key (following Live's Scale Mode
  * with it while Key is not set on the MPC) and either switch sets both. In Key needs a scale: without one (Live sends
@@ -71,19 +67,6 @@ static void key_link_set(int on) {   /* linking: the pads take the piano roll's 
     pads_release_all();
     pads_chrom = !pr_key_on();
     key_link = on; settings_save(); model_dirty = 1;
-}
-static int pads_steps(void) { return pr_is_open() && ui_focused_is(&vw_clip); }
-static int pads_step_bar;                 /* Steps: the bar the 16 steps show (Pad Bank A-D in Steps) */
-static double pads_step_t(int i) { return pr.loop_start + (pads_step_bar * 16 + i) * 0.25; }   /* clip time of step i */
-static int pads_step_note(int i) {   /* the note on step i, -1 none */
-    double a = pads_step_t(i);
-    for (int k = 0; k < pr.n; k++) if (pr.nt[k].pitch == pads_step_pitch && pr.nt[k].start >= a - 1e-4 && pr.nt[k].start < a + 0.25 - 1e-4) return k;
-    return -1;
-}
-static int pads_step_pitch_now(void) {
-    if (pads_step_pitch >= 0) return pads_step_pitch;
-    for (int k = 0; k < pr.n; k++) if (pr.nt[k].sel) return pr.nt[k].pitch;
-    return pd.have ? 36 : 60;
 }
 static struct sockaddr_in helper_addr; static int helper_ok;
 static uint32_t pads_shown[16]; static int pads_shown_ok;
@@ -210,18 +193,6 @@ static uint32_t pads_scale(uint32_t c, int num, int den) {
 }
 static uint32_t pads_color(int i) {
     if (pads_launch() && !pads_track_mode) return ss_pad_color(i);
-    if (pads_steps()) {
-        pads_step_pitch = pads_step_pitch_now();
-        uint32_t tc = tp.sel >= 0 && tp.sel < song.nt ? song.t[tp.sel].color : 0x40C0FF;
-        double len = pr.looping ? pr.loop_end - pr.loop_start : pr.length, rel = tp.pos - pr.clip_start;
-        if (len > 0 && tp.playing) {
-            double ph = fmod(rel - (pr.looping ? 0 : 0), len); if (ph < 0) ph += len;
-            if (fabs(pr.loop_start + ph - pads_step_t(i)) < 0.125 || (pr.loop_start + ph >= pads_step_t(i) && pr.loop_start + ph < pads_step_t(i) + 0.25)) return 0xFFFFFF;
-        }
-        int k = pads_step_note(i);
-        if (k >= 0) return pr.nt[k].sel ? 0xFFFFFF : tc;
-        return i % 4 == 0 ? 0x1A1A1A : 0x0A0A0A;
-    }
     if (pads_track_mode) {
         int ids[16], n = pads_track_window(ids);
         if (i >= n) return 0;
@@ -300,15 +271,6 @@ static void pads_input(int st, int i, int vel) {
         return;
     }
     if (pads_launch()) { if (on) ss_pad_press(i); return; }
-    if (pads_steps()) {   /* Steps: tap toggles the step's note; holding it selects the note for the Q-Links */
-        if (!on || st == 0xA0) return;
-        pads_step_pitch = pads_step_pitch_now();
-        int k = pads_step_note(i);
-        if (k >= 0) { pr_select_only(k); pr_erase(); }
-        else pr_add_at(pads_step_pitch, pads_step_t(i), 0.25);
-        model_dirty = 1;
-        return;
-    }
     if (st == 0xA0) { if (pads_held_note[i] >= 0 && pads_level == PL_PADS) pads_note_msg(0xA0, pads_held_note[i], bnd(vel, 1, 127)); return; }
     /* an automation pass: no note reaches Live (a Session pass overdubs the MPC's track on the MPC's own port); a
      * note held from before ends as usual */
@@ -318,7 +280,6 @@ static void pads_input(int st, int i, int vel) {
         if (note < 0) return;
         if (pads_held_note[i] >= 0) pads_note_msg(0x80, pads_held_note[i], 0);
         pads_held_note[i] = note;
-        pads_step_pitch = note;   /* Steps edit what was played last */
         if (pads_level != PL_16) pads_last_note = note;
         int v = pads_level == PL_FULL ? 127 : pads_level == PL_HALF ? 64 : pads_level == PL_16 ? pads_16_level(i) : bnd(vel, 1, 127);
         pads_note_msg(0x90, note, v);
@@ -327,9 +288,8 @@ static void pads_input(int st, int i, int vel) {
         pads_held_note[i] = -1;
     }
 }
-static void pads_bank_set(int b) {   /* Pad Bank A-D: Launch rows, Steps bar, else the octave / the rack's window */
+static void pads_bank_set(int b) {   /* Pad Bank A-D: Launch rows, else the octave / the rack's window */
     if (pads_launch()) { pads_launch_bank = b; model_dirty = 1; return; }
-    if (pads_steps()) { pads_step_bar = b; model_dirty = 1; return; }
     pads_release_all();
     if (pd.have) live_cmd("drum_scroll %d", 9 + 4 * b);   /* the rack keeps its own window (Live's, as Push shows it) */
     else pads_bank = b;                                     /* the octave of the melody layout */
@@ -362,7 +322,6 @@ static void pads_track_hold(int down) {
 
 static int pads_bank_shown(void) {   /* the lit Pad Bank key, -1 none */
     if (pads_launch()) return pads_launch_bank;
-    if (pads_steps()) return pads_step_bar;
     if (pd.have) { int b = pd.scroll - 9; return b >= 0 && b % 4 == 0 && b / 4 < 4 ? b / 4 : -1; }   /* the rack's window as Live has it */
     return pads_bank;
 }
@@ -384,7 +343,7 @@ static void pads_grid_hold(int down) {   /* Grid (Shift + Main): held = Launch; 
 #ifdef LR_DEV
 /* the pads as lit, for the test hook 'P' (pads): mode, Pad Bank, then note:rrggbb per pad 0-15 */
 static int pads_state_text(char *b, size_t n) {
-    const char *m = pads_launch() ? "launch" : pads_track_mode ? "track" : pads_steps() ? "steps" : pd.have ? "drum" : "melody";
+    const char *m = pads_launch() ? "launch" : pads_track_mode ? "track" : pd.have ? "drum" : "melody";
     static const char *const lv[4] = {"pads", "full", "half", "16"};
     int r = snprintf(b, n, "P mode=%s bank=%d full=%d level=%s repeat=%d rate=%s", m, pads_bank_shown(), pads_level == PL_FULL,
                      lv[bnd(pads_level, 0, 3)], pads_repeat(), pads_rate_names[pads_repeat_rate]);

@@ -1449,7 +1449,7 @@ static void ta_wheel(int d, int shift) {
     ta_cycle(d);
 }
 /* wheel press: place a carried / pending clip; in Select, Edit on the selected clip (the clip opens by a double
- * tap, Step Seq / Sample Edit or the action row's Open) */
+ * tap, Sample Edit or the action row's Open) */
 static void ta_press(void) {
     if (es.active) { es_commit(); return; }
     if (!ta_selected_clip()) { ta_warn(FLASH_LANE); return; }

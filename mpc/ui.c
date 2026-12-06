@@ -300,7 +300,11 @@ static void ui_full_height(int on) {
 static void k_song(void) { ui_go(&vw_song); }
 static void k_session(void) { ui_go(&vw_session); }
 static void k_devices(void) { ui_go(&vw_devices); }
-static void k_clip(void) { ui_go(&vw_clip); }
+static int cl_can_open(void);   /* view_clip.c */
+static void k_clip(void) {   /* Sample Edit: the Clip view on the selection's clip; without one nothing opens */
+    if (!ui_focused_is(&vw_clip) && !cl_can_open()) { ui_flash("No clip on this track"); return; }
+    ui_go(&vw_clip);
+}
 static void k_add(void) { if (ui_fview()->add) ui_fview()->add(); }
 static void k_copy(void) { if (ui_fview()->copy) ui_fview()->copy(); }
 static void k_erase(void) { if (ui_fview()->erase) ui_fview()->erase(); }   /* on its release (ui_erase_key) */
@@ -482,7 +486,7 @@ static void k_rec_quant(void) {   /* TC's red label On/Off: Live's Record Quanti
     rec_rq_toggle();
     char b[48]; snprintf(b, sizeof b, "Rec Quantize %s", rec_quants[rec_quantize()]); ui_flash(b);
 }
-/* the clip of the selection, as Step Seq finds it: the selected clip on the selected track, else the clip under the
+/* the clip of the selection, as the Clip view finds it: the selected clip on the selected track, else the clip under the
  * playhead there */
 static struct m_clip *ui_sel_clip(void) {
     struct m_clip *c = ta_selected_clip();
@@ -565,7 +569,7 @@ static const struct uikey ui_keys[] = {
     {0, 0x2A, 0x2A, "Next Seq", "XYFX", "the next locator (Session: scene)", "previous locator (scene)", k_next_cue, k_prev_cue, NULL, 740, 397, 34, 18},
     {0, 0x7B, 0x7B, "Menu", "Prefs", "Home (again: back)", "Settings", k_home, k_settings, NULL, 540, 448, 34, 18},
     {0, 0x35, 0x35, "Tap Tempo", "Master", "tap the tempo", "the Tempo page", k_tap, k_tempo, NULL, 740, 448, 34, 18},
-    {0, 0x29, 0x29, "Step Seq", "Automation", "the Clip view: the clip's notes", "Automation Mode on / off", k_clip, k_automation, NULL, 540, 580, 34, 18},
+    {0, 0x29, 0x29, "Step Seq", "Automation", NULL, "Automation Mode on / off", NULL, k_automation, NULL, 540, 580, 34, 18},
     {0, 0x0C, 0x0C, "TC", "On/Off", "quantize the clip or the notes", "record quantize on / off", k_quantize, k_rec_quant, NULL, 590, 580, 34, 18},
     {0, 0x7D, 0x7D, "Sampler", "Looper", "loop = the selection or clip", "loop on / off", k_loop_clip, k_loop, NULL, 640, 580, 34, 18},
     {0, 0x06, 0x06, "Sample Edit", "Q-Link Edit", "the Clip view", "assign user Q-Links", k_clip, k_qlink_edit, NULL, 690, 580, 34, 18},
@@ -583,10 +587,10 @@ static const struct uikey ui_keys[] = {
     {0, 0x27, 0x27, "Full Level", "Half Level", "the pads at full velocity (again: off)", "pads at half velocity", k_full_level, k_half_level, NULL, 190, 397, 44, 22},
     {0, 0x28, 0x28, "16 Levels", "Notes", "the last pad at 16 velocities (again: off)", "Notes page: pads, scale", k_16_levels, k_notes, NULL, 190, 448, 44, 22},
     {0, 0x0B, 0x0B, "Note Repeat", "Latch", "repeat while held (Q-Link 1: the rate)", "note repeat stays on", k_repeat, k_repeat_latch, NULL, 190, 625, 44, 34},
-    {0, 0x23, 0x23, "Pad Bank A", NULL, "the pads' page: Drum Rack window, octave, bar or scenes", NULL, k_bank_a, NULL, "Pad Bank A-D", 687, 307, 30, 16},
-    {0, 0x24, 0x24, "Pad Bank B", NULL, "the pads' page: Drum Rack window, octave, bar or scenes", NULL, k_bank_b, NULL, "Pad Bank A-D", 737, 307, 30, 16},
-    {0, 0x25, 0x25, "Pad Bank C", NULL, "the pads' page: Drum Rack window, octave, bar or scenes", NULL, k_bank_c, NULL, "Pad Bank A-D", 687, 345, 30, 16},
-    {0, 0x26, 0x26, "Pad Bank D", NULL, "the pads' page: Drum Rack window, octave, bar or scenes", NULL, k_bank_d, NULL, "Pad Bank A-D", 737, 345, 30, 16},
+    {0, 0x23, 0x23, "Pad Bank A", NULL, "the pads' page: Drum Rack window, octave or scenes", NULL, k_bank_a, NULL, "Pad Bank A-D", 687, 307, 30, 16},
+    {0, 0x24, 0x24, "Pad Bank B", NULL, "the pads' page: Drum Rack window, octave or scenes", NULL, k_bank_b, NULL, "Pad Bank A-D", 737, 307, 30, 16},
+    {0, 0x25, 0x25, "Pad Bank C", NULL, "the pads' page: Drum Rack window, octave or scenes", NULL, k_bank_c, NULL, "Pad Bank A-D", 687, 345, 30, 16},
+    {0, 0x26, 0x26, "Pad Bank D", NULL, "the pads' page: Drum Rack window, octave or scenes", NULL, k_bank_d, NULL, "Pad Bank A-D", 737, 345, 30, 16},
 };
 #define UI_NKEYS (int)(sizeof ui_keys / sizeof ui_keys[0])
 #define UI_SHIFT_IN 0x31
@@ -596,7 +600,7 @@ static int ui_blink(void) { return (int)(now_s() * 2.5) & 1; }   /* a blinking l
 static int ui_key_needs_live(void (*f)(void));
 static int ui_live_silent(void) { return !have_structure || song_stale(); }   /* not answering (or not yet) */
 static int ui_key_lit(const struct uikey *k) {   /* 0 off, 1 dim (it does something), 3 bright (its state is on) */
-    if (!k->fn && !k->shift_fn) return 0;
+    if (!k->fn) return 0;   /* only a Shift function (Step Seq): dark */
     if (k->fn && ui_key_needs_live(k->fn) && ui_live_silent()) return 0;   /* Live silent: the key does nothing (ui_fire) */
     /* Play, Rec and Overdub are a light above the key: on or off; a blink stays lit (bright / dim) */
     if (k->fn == k_play) return tp.playing ? 3 : tp.armed ? (ui_blink() ? 3 : 1) : 0;   /* armed: Live waits for Link's bar */
@@ -646,9 +650,8 @@ static int ui_key_needs_live(void (*f)(void)) {
     for (size_t i = 0; i < sizeof live / sizeof live[0]; i++) if (live[i] == f) return 1;
     return 0;
 }
-/* a key pressed: when it opens a view (ui_go ran) and is a view key that may peek, the peek starts: held past the
- * long-press time its release returns. Step Seq does not peek. */
-#define UI_STEPSEQ_IN 0x29
+/* a key pressed: when it opens a view (ui_go ran), the peek starts: held past the long-press time its release
+ * returns */
 static void ui_fire(const struct uikey *k, int shift);
 static void ui_fire_key(int i, int shift) {
     if (uipk.on) ui_peek_cancel();   /* a second key while one is held: navigation, the first one's switch stays */
@@ -657,7 +660,7 @@ static void ui_fire_key(int i, int shift) {
     uipk.arming = 1; uipk.suspending = 1; uipk.nsusp = 0;
     ui_fire(&ui_keys[i], shift);
     uipk.arming = 0; uipk.suspending = 0;
-    if (ui_go_count != g0 && ui_keys[i].in != UI_STEPSEQ_IN) {
+    if (ui_go_count != g0) {
         uipk.on = 1; uipk.key = i; uipk.full = 0; uipk.t0 = now_s(); uipk.snap = s;
     } else ui_peek_flush();
 }
@@ -1111,7 +1114,6 @@ static const char *const ui_glossary[] = {
     "Carry", "a clip picked up (Copy, or a drag): the wheel moves it, a press places it, - puts it back",
     "Peek", "a view key held: its view while held, back as it was on release; a tap switches",
     "Confirm deleting", "Settings: Erase on notes and Delete ask first; the sheet's Don't ask again turns it off",
-    "Steps", "the pads in the Clip view: 16 sixteenths of the last pitch played",
     "Fold (Clip)", "the piano roll shows only the pitches that have notes",
     "Key (Clip)", "the piano roll shows the Set's scale; with Pads follow Key also the pads' In Key",
     "Follow Live", "Settings: the MPC and Live's window share one selected track",
@@ -1141,7 +1143,7 @@ static const char *const ui_screen_help[] = {
     "Message line", "left: what the focused view has open, or what is carried; right: what just happened",
     "Tap a pane", "focus it: the wheel, the keys and the Q-Links go there (the other pane dims)",
     "Divider", "drag: the device page Compact or Large, or one pane Full (it settles on the nearest)",
-    "View key held", "peek: its view over the whole area while held; let go: back as it was (not Step Seq)",
+    "View key held", "peek: its view over the whole area while held; let go: back as it was",
     "Shift legend", "a double tap on Shift (key or screen): every Shift function, a tap does it; any other input closes it",
     "#At the bottom", "",
     "Action row", "the focused view's buttons, then Layout (Compact, Large, Full); > shows more when they do not fit",
@@ -1256,7 +1258,6 @@ static const struct { const char *name, *topic, *does, *shift_topic, *shift_does
 #define UI_NCTL (int)(sizeof ui_ctl / sizeof ui_ctl[0])
 static const char *ui_pads_does(void) {   /* the pads now (pads.c's mode) */
     if (pads_launch()) return "launch the Session's clips (4 x 4)";
-    if (pads_steps()) return "16 steps of the last pitch played";
     if (pads_level == PL_16) return "the last pad's note at 16 velocities";
     return pd.have ? "the Drum Rack's pads" : pads_chromatic() ? "notes, every semitone (the Notes page)" : "notes in the Set's key (the Notes page)";
 }

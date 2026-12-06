@@ -107,7 +107,7 @@ The panel's keys, with their Shift functions (the red labels):
 | Next Seq | the next locator (Session: scene) | the previous locator (scene) |
 | Menu | Home (again: back) | Settings |
 | Tap Tempo | tap the tempo | the Tempo page |
-| Step Seq | the Clip view: the clip's notes | the Automation Mode on / off |
+| Step Seq | - (dark: no function) | the Automation Mode on / off |
 | TC | quantize the clip or the notes | record quantize on / off |
 | Sampler | Live's loop = the time selection or the clip | Live's loop on / off |
 | Sample Edit | the Clip view | Q-Link Edit: assign user Q-Links |
@@ -123,7 +123,7 @@ The panel's keys, with their Shift functions (the red labels):
 | Full Level | the pads at full velocity (again: off) | Half Level |
 | 16 Levels | the last pad at 16 velocities (again: off) | Notes: the pads' notes and the Set's scale |
 | Note Repeat | repeat while held (Q-Link 1: the rate) | Latch |
-| Pad Bank A-D | the pads' page: Drum Rack window, octave, bar or scenes | |
+| Pad Bank A-D | the pads' page: Drum Rack window, octave or scenes | |
 
 - A key that does nothing in the focused view stays dark. Keys that act on Live (Play, Stop, Rec, Overdub, Undo, Tap
   Tempo, Copy, Erase, Track Mute, ...) are dark while Live does not answer.
@@ -164,18 +164,19 @@ One track large with its clips, its neighbours as thin strips. Two modes in the 
   An unwarped audio clip cannot be lengthened past its file's ends. A move is Live's duplicate and delete; whether
   automation moves with it is Live's own Lock Envelopes setting.
 
-### 6.3 Clip (Step Seq, Sample Edit)
-- **Step Seq** opens the selected clip, else the one under the playhead, else an empty one-bar grid (the clip is made
-  with the first note, as one undo step). **Sample Edit** opens the selected clip, else the track's clip nearest the
-  playhead.
+### 6.3 Clip (Sample Edit, Open Track)
+- **Sample Edit** opens the selected clip on the selected track, else its MIDI clip under the playhead, else its audio
+  clip nearest the playhead; a track without a clip there opens nothing ("No clip on this track"). The Song's Open
+  Track (Track level, a clip selected), a double tap or a wheel press on a clip, and the Session's double tap open it
+  too. The Step Seq key has no function of its own (its Shift label, Automation, is the Automation Mode).
+- **Pads**: while a clip is edited the pads play notes in the melodic or drum layout, as in every other view; they are
+  never step-entry pads.
 - **Notes**: a piano roll. Tap selects a note (Shift: adds or removes it), a drag moves the selected notes (time on the
   grid, Shift: fine; pitch by rows), an edge drags their length, a drag on empty space is a box selection, pinch zooms.
   Modes in the action row: Select, Move, Length, Velocity (the wheel and a drag change that) and Draw (a tap adds or
   removes a note). + adds a note after the selected one; Copy duplicates the selected notes; Erase or Shift + Copy
   deletes them; TC quantizes them, else the whole clip. **Fold** shows only the pitches that have notes; **Key** shows
   only the Set's scale. Q-Links: Position, Pitch, Length, Velocity of the selected notes.
-- **Steps**: in the Clip view the pads are 16 sixteenths of the last pitch played; a tap adds or removes that note.
-  Pad Bank A-D chooses the bar (bars 1-4 from the loop start).
 - **Audio**: the waveform with its warp markers. The wheel walks the markers; a press picks one up and places it; +
   adds one after the selected one (else at the playhead), with its sample time taken from Live so the audio stays where
   it is; Erase deletes it.
@@ -290,7 +291,8 @@ their meaning (Help then shows the new view); editing keys do nothing while Help
   setting (Menu > Preferences, Hardware) and applies to Live Remote too. Full Level, Half Level and 16 Levels work as
   on the MPC.
 - **Note Repeat**: held, or latched (Shift); Q-Link 1 sets the rate while it is held.
-- **Other pad modes**: Steps (Clip view), Track (Track Mute held: the pads are tracks), Launch (Session).
+- **Other pad modes**: Track (Track Mute held: the pads are tracks), Launch (Session). The Clip view has none: the
+  pads play there too.
 - **Key and the pads' In Key** are two switches: the piano roll's Key (Clip view) and the pads' In Key / Chromatic
   (Notes page). **Settings > Pads follow Key** links them; then either switch sets both. Neither ever writes Live's
   Scale Mode; that is the "Scale Mode" button on the Tempo and Notes pages.

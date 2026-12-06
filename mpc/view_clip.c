@@ -1,9 +1,9 @@
-/* view_clip.c: Clip (Step Seq; Sample Edit; double tap / wheel press on a clip in Song), the lower pane.
+/* view_clip.c: Clip (Sample Edit; Open Track or double tap / wheel press on a clip in Song), the lower pane.
  *
  * Tabs in the action row: Notes (MIDI: the piano roll, pianoroll.c) or Audio (audio: waveform, warp markers, loop,
  * start / end: views.c's clip view), and Clip (loop, start / end, name; the Q-Links edit them).
- * Step Seq never does nothing: the selected clip; else the clip under the playhead on the selected track; else an empty
- * one-bar step grid at the playhead's bar, in Draw, that becomes a MIDI clip in Live with its first step (pr_open_draft).
+ * It opens the selected clip; else the MIDI clip under the playhead on the selected track, else that track's audio
+ * clip nearest the playhead. Without a clip there Sample Edit opens nothing (cl_can_open). The pads play as anywhere.
  * Notes: wheel = notes (Shift: fine), wheel press = commit the edits, Q-Links = position, pitch, length, velocity of
  * the selection; Copy = duplicate the selection, Erase = delete it, + = add a note; touch: the piano roll's own
  * (tap, band select, drag, pinch). - leaves the clip (its edits go to Live as one undo step). */
@@ -12,7 +12,16 @@ enum { CL_NOTES, CL_AUDIO, CL_PROPS };
 static int cl_tab = CL_NOTES, cl_midi = 1;
 
 static int cl_slot_track = -1, cl_slot_scene;   /* a Session clip to open (double tap in Session) */
-static int cl_open(void) {   /* the clip Step Seq lands in; 0: none yet */
+static int cl_can_open(void) {   /* a clip cl_open finds (pr_open_clip, cv_pick): the selected one on the selected
+                                   * track, a MIDI clip there under the playhead, or any audio clip there */
+    if (tp.sel < 0 || tp.sel >= song.nt) return 0;
+    struct m_clip *c = ta_selected_clip();
+    if (c && c->track == tp.sel) return 1;
+    for (int k = 0; k < song.nc; k++)
+        if (song.c[k].track == tp.sel && (!song.c[k].midi || (tp.pos >= song.c[k].start && tp.pos < song.c[k].end))) return 1;
+    return 0;
+}
+static int cl_open(void) {   /* the clip the view shows; 0: none */
     if (cl_slot_track >= 0) {   /* from Session: that slot's clip */
         int t = cl_slot_track; cl_slot_track = -1;
         if (pr_open_slot(t, cl_slot_scene)) { cl_midi = 1; if (cl_tab == CL_AUDIO) cl_tab = CL_NOTES; return 1; }
@@ -23,10 +32,7 @@ static int cl_open(void) {   /* the clip Step Seq lands in; 0: none yet */
     return 0;
 }
 static void cl_enter(void) {
-    if (cl_open()) return;
-    if (tp.sel < 0 || tp.sel >= song.nt || song.t[tp.sel].kind != 't') { ui_flash("No track"); return; }
-    double bar = tp.den > 0 ? tp.num * 4.0 / tp.den : 4;   /* an empty one-bar grid at the playhead's bar, in Draw */
-    if (pr_open_draft(tp.sel, floor(tp.pos / bar) * bar, bar)) { cl_midi = 1; cl_tab = CL_NOTES; pr_mode = PRM_DRAW; }
+    if (!cl_open()) ui_flash("No clip on this track");
 }
 static const struct viewdef vw_song;
 /* the one selection: when the selected track changes elsewhere (Live, the Mixer, the device page's track list), the
@@ -97,8 +103,7 @@ static void cl_draw_props(int x, int y, int w, int h) {
     text(&font_light19, x + 20, y + 180, c->looping ? "Loop on" : "Loop off", c->looping ? 0xC8A040 : 0x5D5D5D);
 }
 
-/* the message line: which clip is open: arrangement "Bass 1 · Bass Loop 3 · bar 9–13", Session "· Scene 3",
- * a Step Seq draft not in Live yet "· New clip · bar 5–6" */
+/* the message line: which clip is open: arrangement "Bass 1 · Bass Loop 3 · bar 9–13", Session "· Scene 3" */
 static int cl_context(char *b, size_t n) {
     if (pr_is_open()) {
         if (pr.clip_start < 0) {   /* a Session clip: its slot */
@@ -107,7 +112,7 @@ static int cl_context(char *b, size_t n) {
         }
         struct m_clip *c = cl_clip();
         if (c) return clip_context(c->track, c->name, c->start, c->end, -1, b, n);
-        return clip_context(pr.track, "New clip", pr.clip_start, pr.clip_start + pr.length, -1, b, n);
+        return clip_context(pr.track, "Clip", pr.clip_start, pr.clip_start + pr.length, -1, b, n);
     }
     struct m_clip *c = cv_clip();
     return c ? clip_context(c->track, c->name, c->start, c->end, -1, b, n) : 0;
@@ -299,7 +304,7 @@ static const char *const cl_help_notes[] = {
     "Two fingers", "pinch: sideways the time, up / down the rows; drag: scroll",
     "Long press", "a note: Velocity or Length (that mode), Duplicate",
     "#Wheel and keys", "",
-    "Step Seq", "this view: the selected clip, else the one under the playhead, else a new one-bar clip in Draw",
+    "Sample Edit", "this view: the selected clip, else the one under the playhead",
     "Wheel", "Select, Draw: the notes in time order; Move, Length, Velocity: that of the selected notes (Shift: fine)",
     "Shift + wheel", "scroll the rows (pitch)",
     "Wheel press", "Select with notes selected: Move; with edits waiting: send them to Live now",
@@ -309,8 +314,6 @@ static const char *const cl_help_notes[] = {
     "Erase", "delete the selected notes (on release; asks first)",
     "Shift + Copy", "delete the selected notes (asks first)",
     "TC", "quantize the selected notes, else the whole clip",
-    "Pads", "Steps: 16 sixteenths of the last pitch played; a tap adds or removes that note",
-    "Pad Bank A-D", "the bar the steps show (bars 1-4 from the loop start)",
     "#Q-Links", "",
     "Q-Links", "Position, Pitch, Length, Velocity of the selected notes (Shift: fine)",
     "#Action row", "",
@@ -343,7 +346,6 @@ static const char *const cl_help_props[] = {
     "Q-Links", "Loop start, Loop length, Start, End (by the beat; Shift: 1/16); what does not apply is dim",
     "Loop", "the clip's loop on / off: looped, Loop start / length and Start; unlooped, Start and End",
     "Notes, Audio", "back to the notes or the waveform",
-    "Pads", "a MIDI clip: Steps, as in Notes",
     "-", "back",
     NULL};
 static const char *const *cl_help_now(void) {
@@ -351,7 +353,7 @@ static const char *const *cl_help_now(void) {
 }
 static const struct viewdef vw_clip = {
     .help = cl_help_notes, .help_now = cl_help_now,
-    .name = "Clip", .key = "Step Seq", .pane = UI_LOWER,
+    .name = "Clip", .key = "Sample Edit", .pane = UI_LOWER,
     .draw = cl_draw, .legacy_touch = 1, .wheel = cl_wheel, .press = cl_press,
     .actions = cl_actions, .action = cl_action, .qlinks = cl_qlinks, .qturn = cl_qturn,
     .enter = cl_enter, .leave = cl_leave, .tick = cl_tick, .back = cl_back,

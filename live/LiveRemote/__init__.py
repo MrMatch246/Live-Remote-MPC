@@ -879,8 +879,7 @@ class LiveRemote(object):
             if getattr(self, "_journal", None):
                 self._journal.hold(("q", w[1] if len(w) > 1 else "?"), len(w) > 2 and w[2] == "1")
             return
-        if op in self.ARR_EDIT_OPS and getattr(self, "_view_depth", 0) == 0 and \
-                (op != "pr_add" or getattr(self, "_pr_draft", None)):   # a note added to a clip: nothing moves
+        if op in self.ARR_EDIT_OPS and getattr(self, "_view_depth", 0) == 0 and op != "pr_add":   # a note added: nothing moves
             # an arrangement edit (or a take's clip): Live's selection, detail clip and playhead stay the Mac's
             # (rec_take: the take moves the playhead to its start itself, as Live's Record does)
             return self._keeping_live_view(lambda: self._command(w), transport=op != "rec_take")
@@ -2269,29 +2268,22 @@ class LiveRemote(object):
 
     def _pr_command(self, op, w):
         s = self._song
-        if op == "pr_open":      # pr_open <track> <clip start> [<length>]; a Session clip: start -(scene + 1)
-            i = int(w[1])        # <length>: a draft (Step Seq where there is no clip), made with its first note
+        if op == "pr_open":      # pr_open <track> <clip start>; a Session clip: start -(scene + 1)
+            i = int(w[1])
             if not 0 <= i < len(self._tracks):
                 return
             self._pr, self._pr_sent, self._pr_checked = (self._tracks[i][1], float(w[2])), None, 0.0
-            self._pr_draft = float(w[3]) if len(w) > 3 and float(w[2]) >= 0 else None
             return
         if op == "pr_close":
-            self._pr = self._pr_draft = None
+            self._pr = None
             self._pr_unwatch()
             return
         c = self._pr_clip() if self._pr else None
-        draft = getattr(self, "_pr_draft", None)
-        if c is None and not (draft and op == "pr_add"):
+        if c is None:
             return
         import Live
         self._undo_begin()
         try:
-            if c is None:   # the draft's first step: the clip and its notes are one undo step (as Push makes it)
-                t, start = self._pr
-                t.create_midi_clip(start, draft)
-                c = self._pr_clip()
-            self._pr_draft = None
             if op == "pr_mod":   # pr_mod <id>:<pitch>:<start>:<duration>:<velocity> ...
                 want = {}
                 for item in w[1:]:

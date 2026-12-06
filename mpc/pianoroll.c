@@ -286,23 +286,6 @@ static int pr_open_clip(void) {   /* the selected MIDI clip, else the MIDI clip 
     model_dirty = 1;
     return 1;
 }
-/* Step Seq on a place without a clip: an empty step grid, one bar at the playhead's bar, that is not in
- * Live yet. Live gets the clip with the first step entered (the clip and its note in one undo step, as Push makes it);
- * looking, or leaving without a step, writes nothing (remote audit 2.10). */
-static int pr_open_draft(int track, double start, double len) {
-    if (track < 0 || track >= song.nt) return 0;
-    es_commit_auto();
-    memset(&pr, 0, sizeof pr);
-    pr.open = 1; pr.track = track; pr.track_id = song.t[track].id; pr.clip_start = start;
-    pr.loop_start = 0; pr.loop_end = len; pr.start_marker = 0; pr.length = len; pr.looping = 1; pr.loaded = 1;
-    pr_nexp = 0;
-    pr_cur = -1; pr_dirty_t = 0; pr_fitted = 0;
-    pr_fit();
-    live_cmd("pr_open %d %.4f %.4f", track, start, len);   /* the length: a draft, made with its first note */
-    if (menu_open) menu_close_now();
-    model_dirty = 1;
-    return 1;
-}
 static int pr_open_slot(int track, int scene) {   /* a Session clip: its start is -(scene + 1) (the script reads it so) */
     if (track < 0 || track >= song.nt || scene < 0) return 0;
     es_commit_auto();
