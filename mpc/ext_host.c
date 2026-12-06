@@ -363,7 +363,7 @@ static double xh_norm(int ti, int p, double v) {   /* 0..1 for the dial */
 /* ---- the session ---- */
 #define XS_GAP 0.10      /* at most one result to Live this often while values change (the newest always goes) */
 #define XS_RESEND 0.8    /* a result, the begin or the end without an answer: sent again */
-#define XS_GIVEUP 4.0    /* an end the script does not answer: the session is closed here anyway */
+#define XS_GIVEUP 4.0    /* an end the script does not answer (nor says "ending"): the session is closed here anyway */
 enum { XSL_ASK, XSL_APPLY, XSL_DISCARD };
 static int xs_leave_policy = XSL_ASK;   /* Settings > Leaving unapplied tools (settings.conf tool_leave) */
 static struct {
@@ -392,7 +392,6 @@ static struct {
 } xs = {.tool = -1};
 static int xs_sid_next;
 
-static int xs_active(void) { return xs.open; }
 static void *xs_inst_of(int ti) { return xs.open && xs.tool == ti ? xs.inst : NULL; }
 static int xs_dirty_live(void) { return xs.open && (xs.wrote || xs.sent_seq > 0) && !xs.ending; }   /* Live has a result */
 static const struct xh_tool *xs_t(void) { return xs.tool >= 0 && xs.tool < xh_ntool ? &xh_tool[xs.tool] : NULL; }
@@ -746,13 +745,15 @@ static const struct viewdef vw_xsleave = {
     .draw = xsl_draw, .touch = xsl_touch, .wheel = xsl_wheel, .press = xsl_press, .back = xsl_back,
 };
 
-/* ---- from the script: XS <sid> ok <seq> | held | done apply|discard | gone ---- */
+/* ---- from the script: XS <sid> ok <seq> | held | ending | done apply|discard | gone ---- */
 static void xs_line(const char *l) {
     int sid; char what[16] = ""; int k = 0;
     if (sscanf(l + 2, " %d %15s %n", &sid, what, &k) < 2 || !xs.open || !xs.begun || sid != xs.sid) return;
     if (!strcmp(what, "ok")) {
         int seq = atoi(l + 2 + k);
         if (seq > xs.acked_seq) { xs.acked_seq = seq; xs.wrote = 1; xs_changed(); }
+    } else if (!strcmp(what, "ending")) {   /* the script makes the session's history (its steps undone): it answers */
+        if (xs.ending) xs.end_first_t = now_s();
     } else if (!strcmp(what, "held")) {
         if (!xs.ending) xs_leave(NULL, 0);   /* another edit waits for this one: Apply / Discard first */
     } else if (!strcmp(what, "done")) {

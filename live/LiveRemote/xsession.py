@@ -22,10 +22,15 @@
 #   XS <sid> stale           the input names notes the clip no longer has (the MPC showed an older state): nothing
 #                            was written; the MPC reads the clip again
 #
-# Undo: the first write opens a gesture in the journal (undosteps.py) that stays open, pinned, for the whole session:
-# every write joins Live's one open step. Apply closes it with the tool's name; Cancel closes it and undoes that one
-# step, which restores the clip exactly (its notes with their ids, or no clip). Should the undo not bring the notes
-# back (a change in Live's window split the step), the original notes are written back as a step of their own.
+# Undo: the writes are made in a journal gesture (undosteps.py), pinned for the session. Live does not keep writes made
+# seconds apart in one step, so a session's history is made once, at its end:
+#   - one write: it is one step already; Apply names it, Cancel undoes it;
+#   - more: the session's steps are undone, one per tick (Live shows an undo of notes a tick later), until the clip is
+#     as it was (its notes with their ids, or no clip; at most one undo per write); then Apply writes the last result
+#     as one named step, Cancel is done. Should the clip not come back (a change in Live's window between them), Apply
+#     replaces the input and whatever the session wrote that is still there, Cancel writes the original back, each as
+#     one step; the window's own change stays.
+# Either way the MPC hears "done" only then; commands that waited run after it.
 # Commands repeat (UDP may lose one): every command is idempotent for its sid / seq.
 import time
 
@@ -84,6 +89,10 @@ class Session(object):
         self.name = "Tool"
         self.held = []              # command lines waiting for the session's end
         self.told_t = 0.0           # when the MPC was last told that commands wait
+        self.writes = 0             # results written into Live
+        self.final = None           # the last result written (its fields), what Apply keeps
+        self.input = None           # the ids of the notes the result replaces, as the clip had them
+        self.written = set()        # the ids of every note the session wrote
         self.t = now                # the MPC's last word about it
 
 
@@ -103,6 +112,12 @@ class XSessions(object):
         self._verify = None    # (deadline, sid, track, where, start, original signature, specs) after a cancel's undo
         self._done = {}        # sid -> the answer of an ended session (a repeated commit / cancel gets it again)
         self._settle = None    # (when, entry): an applied session's journal entry, read again once Live has settled
+        self._unwind = None    # a session's end in progress: its steps being undone (see the top)
+
+    @property
+    def ending(self):
+        """the session whose end undoes its steps now, or None"""
+        return self._unwind["s"] if self._unwind is not None else None
 
     # ---- the clip ----
     def _clip(self, s):
@@ -148,6 +163,8 @@ class XSessions(object):
             return []
         if op == "xs_begin":
             return self._begin(sid, w)
+        if self._unwind is not None and self._unwind["s"].sid == sid:
+            return ["XS %d ending" % sid]   # "done" comes when its history is made; the MPC waits for it
         if sid in self._done and (self.s is None or self.s.sid != sid):
             return ["XS %d %s" % (sid, self._done[sid])] if op in ("xs_commit", "xs_cancel") else []
         s = self.s
@@ -228,6 +245,7 @@ class XSessions(object):
         del s.puts[seq]
         if s.live_ids is None:
             s.live_ids = [i for k in range(s.in_n) for i in s.in_parts[k]]
+            s.input = list(s.live_ids)
         j = self._h._journal
 
         def write():
@@ -251,6 +269,7 @@ class XSessions(object):
             if specs and not ids:   # (an API without the new ids: the notes that were not there before)
                 ids = [n.note_id for n in _all_notes(c) if n.note_id not in before]
             s.live_ids = list(ids or ())
+            s.written.update(s.live_ids)
 
         try:
             if j is not None:
@@ -274,17 +293,22 @@ class XSessions(object):
             return ["XS %d %s" % (s.sid, why)]
         s.wrote = True
         s.applied = seq
+        s.writes += 1
+        s.final = notes
         return ["XS %d ok %d" % (s.sid, seq)]
 
     def _end(self, s, apply):
-        """Apply: the gesture closes as one named step; Cancel: closes and is undone (one step), checked afterwards"""
+        """the session's end: one write is one step already (Apply names it, Cancel undoes it); more are undone and
+        Apply writes the result once (see the top). "done" goes to the MPC when the history is made"""
         j = self._h._journal
         self.s = None
-        out = []
         if s.wrote and j is not None:
             j.unpin()
             n0 = len(j.undos)
             j.close()
+            if s.writes > 1:
+                self._unwind = dict(s=s, apply=apply, undos=0, wait=0, t=self._clock())
+                return []
             if apply and len(j.undos) > n0:   # Live may settle the notes after the tick: the entry takes that then
                 self._settle = (self._clock() + 0.3, j.undos[-1])
             if not apply:
@@ -292,13 +316,61 @@ class XSessions(object):
                 self._verify = (self._clock() + VERIFY, s)
         elif s.wrote and not apply:   # (no journal: the tests' minimal script) write the original back
             self._restore(s)
+        return self._done_lines(s, apply)
+
+    def _done_lines(self, s, apply):
         word = "apply" if apply else "discard"
         self._done[s.sid] = "done " + word
         for k in list(self._done)[:-16]:
             del self._done[k]
-        out.append("XS %d done %s" % (s.sid, word))
         self._h._requeue(s.held)
-        return out
+        return ["XS %d done %s" % (s.sid, word)]
+
+    def _write_final(self, s):
+        """the last result as one write: it replaces the input and any note the session wrote that is still there"""
+        import Live
+        c = self._clip(s)
+        if c is None:
+            c = self._create(s) if s.where != "clip" else None
+            if c is None:
+                return
+        mine = set(s.input or ()) | s.written
+        gone = [n.note_id for n in _all_notes(c) if n.note_id in mine]
+        if gone:
+            c.remove_notes_by_id(tuple(gone))
+        specs = tuple(_note_spec(Live, f) for f in (s.final or []))
+        if specs:
+            c.add_new_notes(specs)
+
+    def _unwind_tick(self, now):
+        u = self._unwind
+        s, j = u["s"], self._h._journal
+        if u["wait"] > 0:   # Live shows the last undo after its tick
+            u["wait"] -= 1
+            return []
+        back = False
+        try:
+            back = self._same_as_before(s)
+        except Exception:  # noqa: BLE001
+            back = False
+        if back or u["undos"] >= s.writes or not self._h._song.can_undo or now - u["t"] > 20:
+            self._unwind = None
+            try:
+                if u["apply"]:
+                    n0 = len(j.undos)
+                    j.action(s.name, lambda: self._write_final(s), extra=self._readers(s))
+                    if len(j.undos) > n0:   # Live may settle the notes after the tick: the entry takes that then
+                        self._settle = (now + 0.3, j.undos[-1])
+                elif not back:
+                    self._log("xs: the undos left the clip changed; writing the original back")
+                    j.action("%s discarded" % s.name, lambda: self._restore(s), extra=self._readers(s))
+            except Exception as e:  # noqa: BLE001
+                self._log("xs end: %r" % (e,))
+            return self._done_lines(s, u["apply"])
+        j.run("undo", quiet=True)
+        u["undos"] += 1
+        u["wait"] = 1
+        return []
 
     def _restore(self, s):
         """the clip as it was without Live's undo: the original notes written back (a created clip deleted)"""
@@ -326,6 +398,8 @@ class XSessions(object):
     # ---- every tick ----
     def tick(self, now, mpc_silent_for):
         out = []
+        if self._unwind is not None:
+            out += self._unwind_tick(now)
         if self._settle is not None and now >= self._settle[0]:
             _t, e = self._settle
             self._settle = None
@@ -362,13 +436,14 @@ class XSessions(object):
         return out
 
     def holds(self, line, makes_step):
-        """an MPC command line that makes an undo step while a session has written: it waits (True)"""
-        s = self.s
+        """an MPC command line that makes an undo step while a session has written, or while its end undoes its steps:
+        it waits (True)"""
+        s = self.s or self.ending
         if s is None or not s.wrote or not makes_step:
             return False
         s.held.append(line)
         del s.held[:-64]
-        if self._clock() - s.told_t > 1.0:
+        if s is self.s and self._clock() - s.told_t > 1.0:   # (ending: the MPC waits for "done" anyway)
             s.told_t = self._clock()
             self._h._send(["XS %d held" % s.sid])
         return True

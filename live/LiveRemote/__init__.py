@@ -923,7 +923,7 @@ class LiveRemote(object):
         """while a tool's result is in Live and not yet applied, a command that would make an undo step of its own
         waits for the session's end (the MPC is told and asks Apply / Discard), so the session stays one step"""
         xs = getattr(self, "_xs", None)
-        if xs is None or xs.s is None or not w or w[0] in XSessions.OPS:
+        if xs is None or (xs.s is None and xs.ending is None) or not w or w[0] in XSessions.OPS:
             return False
         op = w[0]
         if op == "ug":   # a Q-Link's touch: no step of its own (the tool's Q-Links touch too)

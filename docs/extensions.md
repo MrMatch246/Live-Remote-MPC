@@ -134,9 +134,11 @@ The host owns it; a tool only computes.
 1. A tool is picked: the clip as it is (or "no clip") is the original. The tool runs and its result is written into
    Live at once, so it is heard.
 2. Every parameter change, Re-roll, button or other tool runs it again; the newest result goes to Live (at most every
-   0.1 s while a Q-Link turns). All of it stays one open undo step in Live.
+   0.1 s while a Q-Link turns).
 3. **Apply** keeps it as one step named "Transform: <tool>" / "Generate: <tool>" (or the tool's `title()`).
-   **Cancel** undoes that step: the notes come back exactly (their ids too), a new clip is deleted.
+   **Cancel** takes it back: the notes come back exactly (their ids too), a new clip is deleted. Live keeps writes made
+   seconds apart in steps of their own, so the script undoes the session's steps at its end and Apply writes the last
+   result once; the MPC shows "Applied" / "Discarded" when that is done.
 4. Leaving the tool otherwise asks Apply / Discard (or follows Settings > Leaving unapplied tools); see
    design.md, section 19.
 

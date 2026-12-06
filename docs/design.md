@@ -456,14 +456,17 @@ extension points and how to build one: [extensions.md](extensions.md).
   empty slot); the Song's Transform / Generate (a selected clip) and Generate (a time selection on a track).
 - **Immediate**: the clip as it was is kept; every change of a parameter, Re-roll, a button or another tool writes the
   new result into Live at once (at most ten times a second while a Q-Link turns), so it is heard while it is shaped.
-- **Apply** keeps it as one undo step in Live, named after the tool ("Transform: Strum", "Generate: Rhythm"); the
-  script holds the session's writes in one open step of Live's history. **Cancel** (-, the action row, Undo) undoes
-  that one step: the clip's notes come back exactly, a new clip is deleted.
+- **Apply** keeps it as one undo step in Live, named after the tool ("Transform: Strum", "Generate: Rhythm").
+  **Cancel** (-, the action row, Undo) takes it back: the clip's notes come back exactly (their ids too), a new clip
+  is deleted. Live keeps writes made seconds apart in steps of their own, so at the session's end the script undoes
+  its steps, one per tick, until the clip is as it was (at most one undo per write); Apply then writes the last result
+  as one named step. The MPC waits for that ("XS ending" while it lasts) and then says "Applied" / "Discarded".
 - **Leaving otherwise** (another view, track or tab, Exit, Power off, or an edit that would make another undo step,
   which waits in the script meanwhile) asks **Apply / Discard** on a sheet, or does what Settings > Leaving unapplied
   tools says; the sheet's "Don't ask again" makes its answer that setting. Live is never left half done: lrmpc ending
   without a word applies the setting (Ask: Discard), and the script ends a session whose MPC went silent the same way.
-  A change made in Live's own window while a tool is open can split its step (Live commits its own steps).
+  A change made in Live's own window while a tool is open stays: the undos stop short of it, Apply sets the result
+  over the clip as it is then, Cancel writes the original notes back, each as one step.
 - **State**: an extension may keep state for every Set or for the open Set only; it is kept on the MPC by the Set's
   file and never written into the Set.
 - **Pages**: an extension can have a page of its own over both panes, drawn by itself (its artwork, its controls), with
