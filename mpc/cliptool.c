@@ -15,6 +15,8 @@
  * A new clip (Generate from an empty Session slot, or from a time range in the Song) is made by the first result and
  * shown here; Cancel deletes it and goes back. */
 
+static int xh_owns_page(int ti);      /* page.c */
+static void xp_open_session(void);
 static int ct_point;          /* the tab's point (LRX_TRANSFORM / LRX_GENERATE), 0: no tool tab */
 static int ct_list = 1;       /* the tool list is shown (else the chosen tool's panel) */
 static int ct_sel;            /* the list's wheel entry (an xh_tool index) */
@@ -113,6 +115,7 @@ static int ct_pick(int ti) {   /* a tool from the list: the session begins (or g
     if (!was_begun) pr_fitted = 0;   /* the piano roll fits the clip again under the panel */
     ct_list = 0; ct_bank = 0; memset(ct_qacc, 0, sizeof ct_qacc); ct_sel = ti;
     ct_dirty = 1;
+    if (xh_owns_page(ti)) xp_open_session();   /* its own page (page.c) in place of the cells */
     return 1;
 }
 static void pr_open_new(int track, int target, double start, double length);

@@ -267,7 +267,7 @@ volume, pan or send. The slots are stored in the Set and saved with it.
   gone shows "Missing".
 
 ### 6.11 Home (Menu)
-Every view as a tile (its key under the name), Help, **Exit Live Remote** (back to the MPC app; asks first) and
+Every view as a tile (its key under the name), the extensions' pages (section 19), Help, **Exit Live Remote** (back to the MPC app; asks first) and
 **Power off** (switches the MPC off as its own Shut down does; asks first). The status bar's view name opens Home too.
 
 ### 6.12 Settings (Shift + Menu)
@@ -457,6 +457,10 @@ extension points and how to build one: [extensions.md](extensions.md).
   A change made in Live's own window while a tool is open can split its step (Live commits its own steps).
 - **State**: an extension may keep state for every Set or for the open Set only; it is kept on the MPC by the Set's
   file and never written into the Set.
+- **Pages**: an extension can have a page of its own over both panes, drawn by itself (its artwork, its controls), with
+  its buttons on the action row and its own Q-Link banks: a page alone is a tile on Home; a Generate (or Transform)
+  tool can open its page in place of the parameter cells, and its session (Apply, Cancel, the leave sheet) is the
+  same.
 
 ### Planned extension points (not built)
 Ideas for further points; the interface is open for them, nothing of this exists yet:

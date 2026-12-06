@@ -803,6 +803,7 @@ static void io_line_same(char *l) {
 #include "cliptool.c"
 #include "view_song.c"
 #include "view_clip.c"
+#include "page.c"
 #include "view_tempo.c"
 #include "view_notes.c"
 #include "view_user.c"

@@ -41,7 +41,7 @@ Each **tool** (`lrx_tool`) names its extension point, its parameters and its fun
 |---|---|
 | `id`, `name`, `info` | stable id; the list's and the undo step's name ("Transform: Strum"); one line under it |
 | `point` | `LRX_TRANSFORM`, `LRX_GENERATE`, `LRX_PADS`, `LRX_PERFORM` or `LRX_PAGE` |
-| `flags` | `LRX_T_RANDOM` (uses the seed: the host offers Re-roll), `LRX_T_NEEDS_NOTES` |
+| `flags` | `LRX_T_RANDOM` (uses the seed: the host offers Re-roll), `LRX_T_NEEDS_NOTES`, `LRX_T_OWN_PAGE` (its own page in place of the cells) |
 | `params`, `nparams` | its parameters, declared (below); up to 64 |
 | `create`, `destroy` | optional: an instance per use of the tool |
 | `run` | Transform / Generate: compute the notes |
@@ -101,14 +101,31 @@ Melody, Track, Launch) and keeps the keys' meanings.
 tempo and play state every frame and returns messages due before `until` (an arpeggiator, a chord memory, a
 repeater). Messages go to Live through the "Live Remote" MIDI port.
 
-### Page (defined; not offered yet)
-`lrx_page_ops`: an extension's own page, a tile on Home. `draw()` paints the page's region (`lrx_canvas`, with the
-screen font through `text()`), `touch()` gets fingers in region coordinates, `tick()` runs every frame while shown;
-the tool's parameters are the page's Q-Links and cells as for the other points.
+### Page (built)
+An extension's own page over both panes (as Home or Settings), drawn entirely by the extension. `lrx_page_ops`:
+- `draw(inst, canvas)`: the whole region (1280 x 584, the panes area), when it is shown, after an input, and when
+  `needs_draw()` says something changed by itself; `tick()` runs every frame while shown.
+- The canvas (`lrx_canvas`, its `size` covers the fields): `px` / `stride` (write pixels directly), `fill()` (a
+  rectangle, blended by its alpha), `image()` (an `lrx_image`: ARGB32, or RLE runs of RGB565, alpha and count, which
+  keeps converted artwork small), `text_box()` (text in the screen's fonts: the nearest size, light / regular / bold,
+  left / centred / right, vertically centred, cut to the box) and `values` (the tool's parameter values).
+- Input: `touch()` (region coordinates), `wheel()` and `press()` (1: used), `actions()` / `action()` (the page's own
+  buttons on the action row: its tabs, its modes), and the Q-Links as the page's own banks: `banks()`, `slot()` (name,
+  value text, position of the arc), `turn()`, `bank_name()`. The keys keep their meaning; nothing outside the page
+  changes.
+- Host services: `set_value()` (one of the tool's declared parameters) and `command()`: `LRX_CMD_RUN`,
+  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`.
+- **An `LRX_PAGE` tool** is a tile on Home; - closes its page.
+- **A Transform / Generate tool with `LRX_T_OWN_PAGE`** opens its page in place of the parameter cells, from the
+  same places (the Clip view's tab, the Session, the Song). The session is the same: `run()` may return -1 until the
+  page has chosen what to make (nothing is written until then); when the page changes what it makes it asks the host
+  to run again (`LRX_CMD_RUN`, or `LRX_CMD_REROLL` for a new roll), and the result is in Live at once. The action row
+  adds Re-roll, Apply and Cancel after the page's own buttons; the wheel press (unless the page takes it) is Apply,
+  - is Cancel, leaving the page otherwise asks Apply / Discard; the session's end closes the page.
 
 ### What "not offered yet" means
-The host loads tools of these points and checks them now as it will use them (a pad mode needs `pad()` and
-`colors()`, a perform tool `midi_in()` or `clock()`, a page `draw()`; each ops struct's `size` covers its functions),
+The host loads tools of Pad mode and Perform and checks them now as it will use them (a pad mode needs `pad()` and
+`colors()`, a perform tool `midi_in()` or `clock()`; each ops struct's `size` covers its functions),
 so an extension built against ABI 1 today loads the same way once they are offered. Until then their tools appear in
 no list and none of their functions is called. Further point ideas are listed in design.md, section 19.
 

@@ -131,6 +131,9 @@ static int32_t xh_state_write(void *h, int32_t scope, const char *key, const voi
 }
 static void xs_rerun(void);
 static void xs_result(int32_t n);
+static void xp_set_value(void *h, int32_t p, double v);   /* page.c: a page's host services */
+static void xp_command(void *h, int32_t cmd);
+static void xp_session_ended(void);
 static void *xs_inst_of(int ti);   /* the open session's instance of tool ti, else NULL */
 static void xh_set_params_load(struct xh_tool *t);
 static void ui_offline_flash(void);   /* ui.c */
@@ -185,7 +188,9 @@ static int xh_tool_ok(const lrx_tool *t, char *why, size_t n) {
     if (t->point == LRX_PERFORM && (!t->perform || t->perform->size < sizeof(lrx_perform_ops) || (!t->perform->midi_in && !t->perform->clock))) {
         snprintf(why, n, "%s: a perform tool needs midi_in() or clock()", t->id); return 0;
     }
-    if (t->point == LRX_PAGE && (!t->page || t->page->size < sizeof(lrx_page_ops) || !t->page->draw)) {
+    int has_page = t->size >= offsetof(lrx_tool, page) + sizeof t->page && t->page &&
+                   t->page->size >= offsetof(lrx_page_ops, wheel) && t->page->draw;
+    if ((t->point == LRX_PAGE || (t->flags & LRX_T_OWN_PAGE)) && !has_page) {
         snprintf(why, n, "%s: a page needs draw()", t->id); return 0;
     }
     if (t->nparams < 0 || t->nparams > XH_MAXP || (t->nparams && !t->params)) { snprintf(why, n, "%s: bad parameter list", t->id); return 0; }
@@ -237,6 +242,7 @@ static void xh_host_init(int e) {
     lrx_host *h = &xh_hosts[e];
     h->size = sizeof *h; h->abi = LRX_ABI; h->h = (void *)(intptr_t)e;
     h->state_read = xh_state_read; h->state_write = xh_state_write; h->changed = xh_changed; h->log = xh_log; h->message = xh_message;
+    h->set_value = xp_set_value; h->command = xp_command;
 }
 const lrx_extension *lrx_builtin_miditools(const lrx_host *host);   /* extensions/miditools */
 static int xh_cmp_file(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
@@ -468,6 +474,11 @@ static void xs_context(lrx_context *cp) {   /* what the tool is told: the clip, 
 }
 static void xs_result(int32_t n) {   /* run()'s answer: checked, kept, drawn */
     const struct xh_tool *t = xs_t();
+    if (n < 0 && !xs.wrote && !xs.sent_seq) {   /* nothing made yet (a page has not chosen): nothing goes to Live */
+        xs.failed = 1; xs.nout = 0; xs.why[0] = 0;
+        xs_name_now(); xs_changed();
+        return;
+    }
     xs.failed = n < 0;
     xs.why[0] = 0;
     if (n < 0) {
@@ -638,6 +649,7 @@ static void xs_finish_local(int applied) {
     if (xs.tool >= 0) xh_params_save();
     int created = xs.target != LRX_CLIP;
     xs_reset();
+    xp_session_ended();   /* (page.c) a tool's own page closes with its session */
     cl_tool_ended(applied || !created ? 1 : 0);
 }
 static void xs_end(int apply) {   /* Apply (1) or Cancel (0) */

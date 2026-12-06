@@ -16,9 +16,11 @@
  *   LRX_PADS       a pad mode: pad presses in, notes and pad colours out (lrx_pad_ops).
  *   LRX_PERFORM    live MIDI between the pads and Live: notes in and out in real time, the tempo and the beat in
  *                  (lrx_perform_ops).
- *   LRX_PAGE       an extension's own page (a Home tile): a screen region, the Q-Links (its parameters), touch
- *                  (lrx_page_ops).
- * Transform and Generate are built; the host's state for Pads, Perform and Page is described in docs/extensions.md.
+ *   LRX_PAGE       an extension's own page (a Home tile): the panes area, drawn by the extension through the canvas'
+ *                  services (images, rectangles, text in the screen's font), with touch, the wheel, the action row
+ *                  and the Q-Links (lrx_page_ops). A Generate tool can open its own page in place of the parameter
+ *                  cells (LRX_T_OWN_PAGE): the apply flow stays the host's.
+ * Transform, Generate and Page are built; Pads and Perform are defined and checked (docs/extensions.md).
  *
  * The apply flow is the host's: every parameter change, re-roll or button press runs the tool again and the result is
  * written into Live at once (audible), the clip's original kept; Apply keeps the result as one named undo step in
@@ -158,7 +160,18 @@ typedef struct lrx_host {
     void (*log)(void *h, const char *msg);
     /* a short message on the MPC's message line (1.5 s) */
     void (*message)(void *h, const char *msg);
+    /* a page's own tool (LRX_T_OWN_PAGE or LRX_PAGE): set one of its declared parameters (a Generate tool runs again) */
+    void (*set_value)(void *h, int32_t param, double value);
+    /* a page asks the host: enum lrx_command */
+    void (*command)(void *h, int32_t cmd);
 } lrx_host;
+enum lrx_command {
+    LRX_CMD_RUN = 1,       /* run the tool again: its state changed (a part chosen, a list picked) */
+    LRX_CMD_REROLL = 2,    /* a new roll (a new seed), then run */
+    LRX_CMD_APPLY = 3,     /* Apply the result (Generate) */
+    LRX_CMD_CANCEL = 4,    /* Cancel: the clip as it was (Generate) */
+    LRX_CMD_CLOSE = 5      /* close the page (LRX_PAGE; a Generate page: as Cancel) */
+};
 
 /* ---- Pads, Perform, Page (ABI defined; see docs/extensions.md for the host's state) ---- */
 typedef struct lrx_midi { int32_t status, d1, d2; double beat; } lrx_midi;   /* a MIDI message; beat: when (song beats) */
@@ -182,25 +195,56 @@ typedef struct lrx_perform_ops {
     /* the clock, every frame (about 60 Hz): Live's beat, tempo and play state; messages due before `until` go out */
     int32_t (*clock)(void *inst, double beat, double until, double tempo, int32_t playing, lrx_midi *out, int32_t max);
 } lrx_perform_ops;
+/* an image for lrx_canvas.image: LRX_IMG_ARGB32 (w * h words 0xAARRGGBB, row by row) or LRX_IMG_RLE (runs of 4 bytes:
+ * colour as RGB565 little-endian, alpha 0..255, count 1..255; row by row, a run may cross rows) */
+enum lrx_image_format { LRX_IMG_ARGB32 = 1, LRX_IMG_RLE = 2 };
+typedef struct lrx_image { int32_t w, h, format, size; const void *data; } lrx_image;
+enum lrx_align { LRX_LEFT = 0, LRX_CENTRE = 1, LRX_RIGHT = 2, LRX_VCENTRE = 4 };
 typedef struct lrx_canvas {
-    uint32_t *px;                    /* 0x00RRGGBB, row by row */
+    uint32_t *px;                    /* 0x00RRGGBB, row by row (the region's top left); writing it directly is allowed */
     int32_t w, h, stride;            /* stride in pixels */
     /* text in the screen font: size 0 small (19 px), 1 large (37 px); returns the width drawn */
     int32_t (*text)(void *ctx, struct lrx_canvas *c, int32_t x, int32_t y, int32_t size, uint32_t rgb, const char *s);
-    void *ctx;                       /* pass to text */
+    void *ctx;                       /* pass to the functions */
+    uint32_t size;                   /* sizeof(lrx_canvas) as the host has it: the fields below are there when it covers them */
+    /* a rectangle, blended by the colour's alpha (0xAARRGGBB; alpha 0 is opaque) */
+    void (*fill)(void *ctx, struct lrx_canvas *c, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t argb);
+    /* an image at (x, y), blended by its alpha, clipped to the region */
+    void (*image)(void *ctx, struct lrx_canvas *c, int32_t x, int32_t y, const lrx_image *img);
+    /* text in a box: px the font's size (the nearest the screen has), weight 0 light, 1 regular, 2 bold, align
+     * enum lrx_align; cut to the box's width. Returns the width drawn */
+    int32_t (*text_box)(void *ctx, struct lrx_canvas *c, int32_t x, int32_t y, int32_t w, int32_t h, int32_t px,
+                        int32_t weight, int32_t align, uint32_t rgb, const char *s);
+    const double *values;            /* the tool's parameter values now */
+    int32_t nvalues;
 } lrx_canvas;
 typedef struct lrx_page_ops {
     uint32_t size;
-    void (*draw)(void *inst, lrx_canvas *c);   /* the page's region, whenever needs_draw says so */
-    int32_t (*needs_draw)(void *inst);         /* 1: something changed */
+    void (*draw)(void *inst, lrx_canvas *c);   /* the whole region, when it was shown, after an input or needs_draw */
+    int32_t (*needs_draw)(void *inst);         /* 1: something changed by itself */
     int32_t (*touch)(void *inst, int32_t phase, int32_t x, int32_t y);   /* 0 down, 1 move, 2 up; region coordinates */
     void (*tick)(void *inst, double now);      /* every frame while shown */
+    /* optional: the wheel (1: used) and its press (1: used; else a Generate page: Apply) */
+    int32_t (*wheel)(void *inst, int32_t d, int32_t shift);
+    int32_t (*press)(void *inst);
+    /* optional: the page's own buttons on the action row (tabs, modes): labels and which are lit; the host adds Apply,
+     * Cancel (Generate) and Re-roll (LRX_T_RANDOM) after them */
+    int32_t (*actions)(void *inst, char (*labels)[32], int32_t *lit, int32_t max);
+    void (*action)(void *inst, int32_t i);
+    /* optional: the Q-Links. banks: how many (the Q-Link key steps through them); slot: what Q-Link q of bank b is
+     * (name, value text, 0..1 for the arc; 0: empty); turn: d detents (fine: Shift); bank_name: for the strip */
+    int32_t (*banks)(void *inst);
+    int32_t (*slot)(void *inst, int32_t bank, int32_t q, char *name, int32_t ncap, char *value, int32_t vcap, double *norm);
+    void (*turn)(void *inst, int32_t bank, int32_t q, int32_t d, int32_t fine);
+    int32_t (*bank_name)(void *inst, int32_t bank, char *b, int32_t cap);
 } lrx_page_ops;
 
 /* ---- a tool: one entry in an extension point's list ---- */
 enum lrx_tool_flags {
     LRX_T_RANDOM = 1 << 0,      /* uses ctx->seed: the host offers Re-roll */
-    LRX_T_NEEDS_NOTES = 1 << 1  /* Transform: refuses to open on a clip without notes */
+    LRX_T_NEEDS_NOTES = 1 << 1, /* Transform: refuses to open on a clip without notes */
+    LRX_T_OWN_PAGE = 1 << 2     /* Transform / Generate: opens its own page (page) in place of the parameter cells; run()
+                                   may return -1 until the page has chosen what to make (nothing is written then) */
 };
 typedef struct lrx_tool {
     uint32_t size;              /* sizeof(lrx_tool) as the extension has it */

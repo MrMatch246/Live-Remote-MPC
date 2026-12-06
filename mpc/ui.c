@@ -964,12 +964,13 @@ static int ui_act_pages(const struct uiact *a, int n, int room, int *first) {   
 static void ui_draw_actions(void) {
     static const struct viewdef *shown;   /* another view: its first page */
     if (shown != ui_fview()) { shown = ui_fview(); ui_act_page = 0; }
-    struct uiact a[16]; int n = ui_actions(a, 16) - 1;   /* the last one is the frame's Layout */
+    struct uiact a[16]; int total = ui_actions(a, 16);
+    int n = ui.overlay ? total : total - 1;   /* the last one is the frame's Layout (none over both panes) */
     fill(0, UI_ACT_Y, SW, UI_ACT_H, UI_BAR);
     fill(0, UI_ACT_Y, SW, 1, UI_LINE);
-    if (n < 0) return;   /* a page over both panes (Home, Settings): no action row */
-    int y = UI_ACT_Y + 8, h = UI_ACT_H - 16, lw = ui_act_w(&a[n]);
-    ui_button(SW - lw - 10, y, lw, h, a[n].label, a[n].on, ui.ring == n, H_ACTION, n);
+    if (total <= 0) return;   /* a page over both panes without buttons (Home, Settings): no action row */
+    int y = UI_ACT_Y + 8, h = UI_ACT_H - 16, lw = ui.overlay ? 0 : ui_act_w(&a[n]);
+    if (!ui.overlay) ui_button(SW - lw - 10, y, lw, h, a[n].label, a[n].on, ui.ring == n, H_ACTION, n);
     int first[17], room = SW - lw - 30 - 2 * 52;   /* room for "<" and ">" if paged */
     int np = ui_act_pages(a, n, SW - lw - 30, first) > 1 ? ui_act_pages(a, n, room, first) : 1;
     if (np == 1) { first[0] = 0; first[1] = n; }
