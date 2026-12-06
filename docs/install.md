@@ -240,9 +240,7 @@ submodules (`git submodule update --init --recursive`). The MPC programs are cro
 (`mpc/build.sh`, `mpc/build_audio.sh`), the launcher plugin (`launcher/Live Remote`, built with the SDK), the helper
 (`helper/build_mac.sh`), `lrsetup` (Go) and the app (Swift), signed with one identity (`install/signing/identity.sh`).
 
-Fonts: builds use the open font Inter (`third_party/fonts/inter`) by default. `install/build.sh --ableton-font` (or
-`mpc/build.sh --ableton-font`) uses Ableton Sans from your own Live installation instead: for your own Mac only, such a
-build must not be distributed.
+Font: the MPC's screen uses the open font Inter (`third_party/fonts/inter`).
 
 ### Making a release
 

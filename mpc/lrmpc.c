@@ -40,7 +40,6 @@
 struct glyph { int off; short w, h, x0, y0, adv; };
 struct font { const unsigned char *px; const struct glyph *g; int ascent, height; };
 #include "btvol.h"
-#include "font_source.h"
 #include "font_small.h"
 #include "font_big.h"
 #include "font_light13.h"   /* small labels: the Song's automation choosers, devvis.c, the Session */

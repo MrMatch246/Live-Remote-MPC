@@ -21,8 +21,6 @@ Notes:
 - Live Remote loads parts of Ableton Live at run time from the user's own installation (Live's Python control
   surface framework, the Push 2 script, Push 3's bank definitions, the Max for Live theme files). None of them is
   included in this repository or in a build.
-- A local build can use the Ableton Sans fonts of the user's own Live installation instead of Inter
-  (`--ableton-font`). Such a build contains Ableton's fonts and must not be distributed.
 
 ## Trademarks
 

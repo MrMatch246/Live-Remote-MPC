@@ -11,7 +11,6 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 GIVEN=""; prev=""
 for a in "$@"; do
     [ "$a" = --dev ] && { echo "release.sh makes releases only (no --dev)"; exit 2; }
-    [ "$a" = --ableton-font ] && { echo "a release carries the open font only (no --ableton-font)"; exit 2; }
     [ "$prev" = --identity ] && GIVEN="$a"; prev="$a"
 done
 sh "$HERE/build.sh" --release "$@"

@@ -4,20 +4,17 @@
 #   build.sh --dev    development: mpc/build/dev/lrmpc with the test hooks (LR_DEV: keys, touches, screenshots and
 #                     state for the test tools, lrmpc --map, LR_DUMP, LR_TRACE), and the MPC's dev tools
 #                     udprelay (mpc/tools/udprelay.c: the test tools' path to the hooks), udpsend and udpdump (mpc/tools)
-#   --ableton-font    the screen font from this Mac's own Ableton Live (Ableton Sans) instead of Inter: a local build
-#                     only. Ableton's font may not be distributed: install/build.sh refuses it in a payload.
 # LR_DEV=1 in the environment is the same as --dev.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ZIGCC="$DIR/../tools/zig"
 MODE=release; [ "${LR_DEV:-0}" != 0 ] && MODE=dev
-FONTARG=""
-for a in "$@"; do case "$a" in --dev) MODE=dev;; --release) MODE=release;; --ableton-font) FONTARG=--ableton-font;;
-    *) echo "build.sh [--dev|--release] [--ableton-font]"; exit 2;; esac; done
+for a in "$@"; do case "$a" in --dev) MODE=dev;; --release) MODE=release;;
+    *) echo "build.sh [--dev|--release]"; exit 2;; esac; done
 OUT="$DIR/build/$MODE"
 mkdir -p "$OUT"
 GEN="$DIR/build/gen"   # fonts and icons (make_headers.sh), shared by both modes
-sh "$DIR/make_headers.sh" "$GEN" $FONTARG
+sh "$DIR/make_headers.sh" "$GEN"
 # the version Settings > About shows: the product's (install/build.sh passes it), else the commit of this folder
 VERSION="$LR_VERSION"
 if [ -z "$VERSION" ]; then

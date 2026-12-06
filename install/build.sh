@@ -16,21 +16,16 @@
 #   lrlink's test hooks (mpc/build.sh --dev), the MPC's dev tools udprelay, udpsend, udpdump and the app's demo state (--demo, for
 #   the README's pictures). Its version ends in ".dev". Installing a release over it removes all of
 #   these again (lrsetup removes the files it owns that the new payload does not have).
-#   --ableton-font: lrmpc's screen font from this Mac's own Ableton Live instead of Inter. For your own Mac only: an
-#   app built with it must not be given to anyone (Ableton's font is not ours to distribute). Its version ends in
-#   "+ableton-font"; without the flag the build refuses an lrmpc that carries Ableton's font.
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 LR="$(cd "$HERE/.." && pwd)"   # the repository
 OUT="$HERE/build"
 APP="$OUT/Live Remote.app"
-SKIP_MPC=0; SKIP_PLUGIN=0; MODE=release; [ "${LR_DEV:-0}" != 0 ] && MODE=dev; FONT=open
+SKIP_MPC=0; SKIP_PLUGIN=0; MODE=release; [ "${LR_DEV:-0}" != 0 ] && MODE=dev
 IDENTITY=""
 while [ $# -gt 0 ]; do case "$1" in --skip-mpc) SKIP_MPC=1;; --skip-plugin) SKIP_PLUGIN=1;; --dev) MODE=dev;; --release) MODE=release;;
-    --ableton-font) FONT=ableton;;
     --identity) IDENTITY="$2"; shift;;
-    *) echo "build.sh [--dev] [--skip-mpc] [--skip-plugin] [--ableton-font] [--identity NAME]"; exit 2;; esac; shift; done
-FONTARG=""; [ $FONT = ableton ] && FONTARG=--ableton-font
+    *) echo "build.sh [--dev] [--skip-mpc] [--skip-plugin] [--identity NAME]"; exit 2;; esac; shift; done
 MB="$LR/mpc/build/$MODE"   # the MPC programs of this mode
 
 # ---- the version: install/VERSION + the commit; a build from changed files gets the time too (each build differs) ----
@@ -38,7 +33,6 @@ BASE="$(cat "$HERE/VERSION")"
 REV="$(git -C "$LR" rev-parse --short HEAD 2>/dev/null || echo 0)"
 DEVTAG=""; [ $MODE = dev ] && DEVTAG=".dev"
 if [ -n "$(git -C "$LR" status --porcelain -- . 2>/dev/null)" ]; then VERSION="$BASE+$REV$DEVTAG.$(date +%Y%m%d%H%M%S)"; else VERSION="$BASE+$REV$DEVTAG"; fi
-[ $FONT = ableton ] && VERSION="$VERSION+ableton-font"
 BUILDNO="$(git -C "$LR" rev-list --count HEAD 2>/dev/null || echo 1)"
 echo "Live Remote $VERSION ($MODE)"
 mkdir -p "$OUT"
@@ -47,13 +41,12 @@ rm -rf "$STAGE"; mkdir -p "$STAGE"
 
 # ---- the MPC's programs ----
 if [ $SKIP_MPC = 0 ]; then
-    LR_VERSION="$VERSION" sh "$LR/mpc/build.sh" --$MODE $FONTARG   # Settings > About on the MPC shows this version
+    LR_VERSION="$VERSION" sh "$LR/mpc/build.sh" --$MODE   # Settings > About on the MPC shows this version
     if [ ! -f "$MB/lrlink" ] || [ ! -f "$MB/lrbt" ] || [ -n "$(find "$LR/mpc/lrlink.cpp" "$LR/mpc/lrbt.c" "$LR/mpc/a2dp.c" "$LR/mpc/a2dp_conf.c" \
         "$LR/mpc/a2dp.h" "$LR/mpc/sdbus.h" "$LR/mpc/lrwifi.c" -newer "$MB/lrlink" 2>/dev/null)" ]; then sh "$LR/mpc/build_audio.sh" --$MODE; fi
 fi
 MPCBIN="lrmpc lrlink lrbt lrwifi"; [ $MODE = dev ] && MPCBIN="$MPCBIN udprelay udpsend udpdump"
 for f in $MPCBIN; do [ -f "$MB/$f" ] || { echo "missing mpc/build/$MODE/$f (run without --skip-mpc)"; exit 1; }; done
-grep -q "LR_FONT_SOURCE=$FONT" "$MB/lrmpc" || { echo "mpc/build/$MODE/lrmpc was not built with the $FONT font (run without --skip-mpc)"; exit 1; }
 
 # ---- the launcher plugin (launcher/Live Remote, built with the MPC Plugin SDK) ----
 PLUG="$LR/launcher/Live Remote/build/TheGreatElemonade - VST - Live Remote"
