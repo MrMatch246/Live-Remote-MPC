@@ -1191,7 +1191,9 @@ class LiveRemote(object):
         if op in ("loop", "loop_start", "loop_length"):
             return G(("loop",), undosteps.song_value(s, "loop"), ("loop",))
         if op in ("clip_region", "clip_loop_region") and n > 2:
-            return G(("clipreg", w[1], w[2]), self._clips_of(w[1]), name="%s: Clip region" % self._tname(w[1]))
+            # one command per turn (the MPC sends a turn's result once the wheel or Q-Link rests): a discrete step
+            # (Live does not keep a clip's loop and length changes made over several ticks in one step)
+            return A("%s: Clip region" % self._tname(w[1]), self._clips_of(w[1]))
         if op == "warp_move" and n > 2:
             return G(("warp", w[1], w[2]), self._warp_reader(w[1], w[2]), name="%s: Warp marker moved" % self._tname(w[1]))
         if op in ("warp_add", "warp_del") and n > 2:
@@ -1476,20 +1478,20 @@ class LiveRemote(object):
             c = next((x for x in t.arrangement_clips if abs(x.start_time - float(w[2])) < 1e-3), None)
             if c is not None:
                 c.color = int(w[3])
-        elif op == "clip_region":   # clip_region <track> <start> loop <a> <b> | start <a>: the loop brace (unlooped:
-            # the clip's start / end, which Live keeps there; its markers cannot be set then), or the start marker
+        elif op == "clip_region":   # clip_region <track> <start> loop <a> <b> | start <a> | end <length>: the loop
+            # brace (unlooped: the clip's start / end, which Live keeps there; its markers cannot be set then), the start
+            # marker, or a looped clip's length in the arrangement (its end; a clip that is one loop keeps being one)
             t = self._tracks[int(w[1])][1]
             c = next((x for x in t.arrangement_clips if abs(x.start_time - float(w[2])) < 1e-3), None)
             if c is not None and w[3] == "start":
-                c.start_marker = float(w[4])
+                sm = float(w[4])
+                if c.looping and sm >= c.end_marker - 1e-6:   # Live refuses a start marker at or after the end marker,
+                    c.end_marker = max(c.loop_end, sm + 1.0 / 16)   # which a looped clip does not use: it goes along
+                c.start_marker = sm
             elif c is not None and w[3] == "loop":
-                a, b = float(w[4]), float(w[5])
-                if b > c.loop_end:   # moving right: the end first, so start < end at every step
-                    c.loop_end = b
-                    c.loop_start = a
-                else:
-                    c.loop_start = a
-                    c.loop_end = b
+                self._loop_region(t, c, float(w[4]), float(w[5]), "clip_region")
+            elif c is not None and w[3] == "end" and c.looping:
+                self._clip_edit(int(w[1]), c.start_time, int(w[1]), c.start_time, 0.0, max(1.0 / 16, float(w[4])))
         elif op == "clip_clear":   # clip_clear <track> <start>: Erase on a MIDI clip, its notes (one undo step)
             t = self._tracks[int(w[1])][1]
             c = next((x for x in t.arrangement_clips if abs(x.start_time - float(w[2])) < 1e-3), None)
@@ -1501,13 +1503,7 @@ class LiveRemote(object):
             if c is not None and op == "clip_loop":
                 c.looping = w[3] == "1"
             elif c is not None:
-                a, b = float(w[3]), float(w[4])
-                if b > c.loop_end:   # moving right: the end first, so start < end at every step
-                    c.loop_end = b
-                    c.loop_start = a
-                else:
-                    c.loop_start = a
-                    c.loop_end = b
+                self._loop_region(t, c, float(w[3]), float(w[4]), "clip_loop_region")
         elif op == "sig":   # sig <numerator> <denominator>
             s.signature_numerator = max(1, min(99, int(w[1])))
             s.signature_denominator = int(w[2])
@@ -2048,6 +2044,9 @@ class LiveRemote(object):
         if clip is None:
             return
         length = clip.end_time - clip.start_time
+        # a clip that is one loop (a new MIDI clip) stays one loop: its loop goes with its edges (Live would repeat the
+        # loop past it, or cut the clip inside it)
+        one, em_follows = self._one_loop(clip), abs(clip.end_marker - clip.loop_end) < 1e-3
         grow_left, grow_right = max(0.0, -keep_from), max(0.0, keep_to - length)
         if grow_left < 1e-6:
             grow_left = 0.0
@@ -2114,6 +2113,8 @@ class LiveRemote(object):
                 clip = next((c for c in dst.arrangement_clips if abs(c.start_time - max(0.0, new_start)) < 1e-3), None)
             else:
                 k = self._seconds_per_beat(clip)
+            if one and clip is not None and (trims or grow_left or grow_right):
+                self._follow_loop(clip, em_follows)
             if late and clip is not None:   # the start marker back by left (the clip's start stays where it was placed,
                 clip.loop_end = clip.loop_end + grow_right * k          # its audio where it was), the end on by right
                 if grow_left:
@@ -2122,6 +2123,69 @@ class LiveRemote(object):
                     self._journal.settle = True   # the step's result is Live's after the tick: read it then
         finally:
             self._undo_end()
+
+    @staticmethod
+    def _one_loop(clip):
+        """a looped clip that plays its loop exactly once: it starts at the loop's start and is as long as the loop (a
+        new MIDI clip). Only clips whose markers are beats (MIDI, warped audio): an unwarped clip's are seconds."""
+        if not clip.looping or not (clip.is_midi_clip or clip.warping):
+            return False
+        length = clip.end_time - clip.start_time
+        return abs(clip.start_marker - clip.loop_start) < 1e-3 and abs(clip.loop_end - clip.loop_start - length) < 1e-3
+
+    @staticmethod
+    def _set_region(clip, ls, le, sm=None, em=None):
+        """a looped clip's loop brace and markers in one go, in an order Live takes (Live 12.4.16): it refuses a loop
+        start at or after the loop end and a start marker at or after the end marker (and the reverse), and a loop end
+        set before the start marker moves the start marker into the loop. So the ends are widened first, the starts
+        set, then the ends narrowed to their places: every step is valid and nothing is moved by Live."""
+        sm = clip.start_marker if sm is None else sm
+        em = clip.end_marker if em is None else em
+        if le > clip.loop_end:
+            clip.loop_end = le
+        if em > clip.end_marker:
+            clip.end_marker = em
+        clip.loop_start = ls
+        clip.start_marker = sm
+        clip.loop_end = le
+        clip.end_marker = em
+
+    def _follow_loop(self, clip, em_follows):
+        """after its length changed: a clip that was one loop is one loop of its new length (its loop from its start
+        marker to its end); the end marker goes with the loop end when it was there"""
+        sm, length = clip.start_marker, clip.end_time - clip.start_time
+        le = sm + length
+        em = le if em_follows or clip.end_marker <= sm + 1e-6 else clip.end_marker
+        self._set_region(clip, sm, le, sm, em)
+
+    def _loop_region(self, t, clip, a, b, op):
+        """the loop brace of an arrangement clip at a..b (the MPC's Loop start / end, the Clip tab's loop). Unlooped,
+        Live keeps the clip's start / end markers there and its end follows. Looped, a loop that ends past the clip's
+        end lengthens the clip until its first pass is whole (Live leaves the clip as it is and only its first part
+        would play): as far as the next clip allows (it is never overwritten); CX <op> blocked if that is short."""
+        if not clip.looping:
+            if b > clip.loop_end:   # moving right: the end first, so start < end at every step
+                clip.loop_end = b
+                clip.loop_start = a
+            else:
+                clip.loop_start = a
+                clip.loop_end = b
+            return
+        if not (b - a > 1e-6):
+            return
+        self._set_region(clip, a, b)
+        if not (clip.is_midi_clip or clip.warping):
+            return
+        need = clip.start_time + (clip.loop_end - clip.start_marker) - clip.end_time
+        if need <= 1e-6:
+            return
+        nxt = min((x.start_time for x in t.arrangement_clips if x != clip and x.start_time >= clip.end_time - 1e-6),
+                  default=None)
+        grow = need if nxt is None else min(need, nxt - clip.end_time)
+        if grow > 1e-6:
+            self._grow(clip, 0.0, grow)
+        if grow < need - 1e-6:
+            self._send(["CX %s blocked" % op])
 
     @staticmethod
     def _seconds_per_beat(clip):

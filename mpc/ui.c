@@ -436,8 +436,11 @@ static void k_prev_cue(void) {
     else if (!ui_cue_beyond(-1)) ui_flash(song.nq ? "No locator before the playhead" : "No locators");
     else live_cmd("prev_cue");
 }
-static void k_undo(void) {   /* the script names what it undid (UN line); a tool's result not applied: Cancel */
+static void k_undo(void) {   /* the script names what it undid (UN line); a tool's result not applied: Cancel; a clip
+                               * edit not sent yet (a carry or trim, a region turn): put back, nothing reached Live */
     if (xs_dirty_live()) { xs_end(0); return; }
+    if (cp_cancel()) return;
+    if (es.active) { es_cancel(); return; }
     live_cmd("undo");
 }
 static void k_redo(void) { live_cmd("redo"); }
@@ -916,12 +919,30 @@ static void ui_draw_msg(void) {
  * the message line shortens a long one in the middle, so the place always shows */
 static int ui_carry_text(char *b, size_t n) {
     char at[16];
+    if (cp.on && !cp.sent) {   /* a region turn, placed when it rests: what it will be */
+        const char *what = cp.want.name[0] ? cp.want.name : "Clip";
+        char len[24];
+        if (cp.kind == CP_START) { cl_bbs(cp.want.start_marker, 0, len, sizeof len); snprintf(b, n, "Start: %s at %s", what, len); }
+        else if (cp.kind == CP_END) { cl_bbs(cp.want.end - cp.want.start, 1, len, sizeof len); snprintf(b, n, "End: %s, %s long", what, len); }
+        else if (!cp.want.looping) { cl_bbs(cp.want.loop_end - cp.want.loop_start, 1, len, sizeof len); snprintf(b, n, "Start / end: %s, %s long", what, len); }
+        else {
+            cl_bbs(cp.want.loop_end - cp.want.loop_start, 1, len, sizeof len);
+            snprintf(b, n, "Loop: %s, %s long%s", what, len, cp.want.end - cp.orig.end > 1e-6 ? ", the clip lengthened to show it" : "");
+        }
+        return 1;
+    }
     if (es.active) {
         const struct m_clip *c = NULL;
         for (int k = 0; k < song.nc; k++) if (song.c[k].track == es.track && fabs(song.c[k].start - es.start) < 1e-3) c = &song.c[k];
         const char *what = c && c->name[0] ? c->name : es.track >= 0 && es.track < song.nt ? song.t[es.track].name : "Clip";
         const char *to = es.new_track >= 0 && es.new_track < song.nt ? song.t[es.new_track].name : "?";
         bbs(es_ghost_start(), at, sizeof at);
+        if (!es.copy && es_edge_shown() && es.new_track == es.track) {   /* a trim: the clip's span, and its loop when it goes along */
+            char to_at[16]; bbs(es_ghost_start() + (es.keep_to - es.keep_from), to_at, sizeof to_at);
+            snprintf(b, n, "%s: %s, %s to %s%s", ta_edge == EDGE_START ? "Trim start" : "Trim end", what, at, to_at,
+                     c && clip_one_loop(c) ? ", its loop along" : "");
+            return 1;
+        }
         snprintf(b, n, "%s: %s to %s at %s", es.copy ? "Copy" : "Move", what, to, at);
         return 1;
     }

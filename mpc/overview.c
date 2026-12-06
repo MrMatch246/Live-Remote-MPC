@@ -44,6 +44,52 @@ static struct song {
     int tv;   /* the track list's version (TV): commands name it */
 } song, stage;
 static int have_structure, model_dirty, structure_new;
+/* A clip's region turned by the wheel (Track level: Loop start / end) or a Q-Link (the Clip tab): shown at once, sent
+ * to Live as ONE command once the turn rests (as a trim is placed), so the turn is one undo step: Live does not keep
+ * a clip's loop and length changes made over several ticks in one step. Until Live's
+ * structure has the result, the clip is shown as asked (a structure sent meanwhile would undo the preview). Undo
+ * during the turn cancels it: nothing reached Live. */
+enum { CP_LOOP, CP_START, CP_END };
+#define CP_REST 0.8    /* s without a turn: sent (as a trim is placed) */
+#define CP_WAIT 2.0    /* s after sending: Live's answer, else the structure is the truth again */
+static struct { int on, sent, kind, track; double start, t; struct m_clip want, orig; char cmd[112]; } cp;
+static void live_cmd(const char *fmt, ...);
+static void cp_flush(void) {
+    if (!cp.on || cp.sent) return;
+    live_cmd("%s", cp.cmd);
+    cp.sent = 1; cp.t = now_s();
+}
+static void cp_begin(const struct m_clip *c, int kind) {   /* before a turn changes c */
+    if (cp.on && !cp.sent && (cp.kind != kind || cp.track != c->track || fabs(cp.start - c->start) > 1e-3)) cp_flush();
+    if (!cp.on || cp.sent) { cp.orig = *c; cp.kind = kind; cp.track = c->track; cp.start = c->start; }
+}
+static void cp_set(const struct m_clip *c, const char *fmt, ...) {   /* after: what to send for the turn so far */
+    va_list ap; va_start(ap, fmt); vsnprintf(cp.cmd, sizeof cp.cmd, fmt, ap); va_end(ap);
+    cp.want = *c; cp.on = 1; cp.sent = 0; cp.t = now_s(); model_dirty = 1;
+}
+static void cp_tick(double t) {
+    if (cp.on && !cp.sent && t - cp.t > CP_REST) cp_flush();
+    else if (cp.on && cp.sent && t - cp.t > CP_WAIT) cp.on = 0;
+}
+static int cp_cancel(void) {   /* Undo during the turn: the clip as it was, nothing sent */
+    if (!cp.on || cp.sent) return 0;
+    for (int k = 0; k < song.nc; k++)
+        if (song.c[k].track == cp.track && fabs(song.c[k].start - cp.start) < 1e-3) song.c[k] = cp.orig;
+    cp.on = 0; model_dirty = 1;
+    return 1;
+}
+static void cp_apply(struct song *st) {   /* a structure from Live: the turn's clip as asked until Live has it */
+    if (!cp.on) return;
+    for (int k = 0; k < st->nc; k++) {
+        struct m_clip *c = &st->c[k];
+        if (c->track != cp.track || fabs(c->start - cp.start) > 1e-3) continue;
+        int has = fabs(c->end - cp.want.end) < 1e-3 && fabs(c->loop_start - cp.want.loop_start) < 1e-3 &&
+                  fabs(c->loop_end - cp.want.loop_end) < 1e-3 && fabs(c->start_marker - cp.want.start_marker) < 1e-3;
+        if (has && cp.sent) { cp.on = 0; return; }
+        c->end = cp.want.end; c->loop_start = cp.want.loop_start; c->loop_end = cp.want.loop_end; c->start_marker = cp.want.start_marker;
+        return;
+    }
+}
 static struct { int playing, rec, overdub, loop, sel, metro, autoarm, reenable, num, den, follow, punch_in, punch_out, back_arr;
                 int rq;   /* Live's Record Quantization (0 Off ... 8 1/32): the MPC's Rec Quantize (rec.c) */
                 int can_undo, can_redo;   /* UC: Live has something to undo / redo (until it says: Undo on, Redo off) */
@@ -284,6 +330,7 @@ static void state_line(char *l) {
             }
             int fresh = ided;   /* no track of the old list is left: another Set (the script restarts with it) */
             for (int o = 0; o < oldn && fresh; o++) if (map[o] >= 0) fresh = 0;
+            cp_apply(&stage);
             /* the script resends its structure every few seconds: the same one again changes nothing on screen */
             int same = have_structure && song_same(&song, &stage) && naudio == naudio_stage &&
                        !memcmp(audio, audio_stage, sizeof(audio[0]) * (size_t)naudio_stage);
@@ -725,6 +772,7 @@ static void ta_set_sub(int s) {
     model_dirty = 1;
 }
 static int ta_trimming(void) { return ta_mode == TA_EDIT && (ta_sub == TS_START || ta_sub == TS_END); }
+static int ta_looping_sub(void) { return ta_mode == TA_EDIT && (ta_sub == TS_LOOP_START || ta_sub == TS_LOOP_END); }
 #define TA_NAME_H 22        /* a clip's name bar */
 #define TA_NAME_H_EDIT 34   /* the selected clip's in Edit: taller, grabbable */
 #define TA_HANDLE_W 24      /* an edge handle in Edit (its touch reaches 24 px further out) */
@@ -797,6 +845,12 @@ static void playhead_text(char *b, size_t n) {   /* bar.beat, like Live's arrang
     snprintf(b, n, "%d.%d", br + 1, (int)floor((tp.pos - br * bar) / beat + 1e-6) + 1);
 }
 
+/* a looped clip that plays its loop exactly once (a new MIDI clip): its edges carry the loop with them (the script's
+ * _one_loop; an unwarped audio clip's markers are seconds and the MPC does not know it is unwarped: the script decides,
+ * the structure corrects this preview) */
+static int clip_one_loop(const struct m_clip *c) {
+    return c->looping && fabs(c->start_marker - c->loop_start) < 1e-3 && fabs(c->loop_end - c->loop_start - (c->end - c->start)) < 1e-3;
+}
 /* arrangement offset t (beats into the clip) -> clip time, following Live's looping */
 static double clip_time(const struct m_clip *c, double t) {
     if (!c->looping) return c->start_marker + t;
@@ -892,6 +946,7 @@ static void ta_auto_chooser(int track, struct am_shown s, int y) {
     text_fit(&font_small, x + (shows ? 26 : 12), text_mid(&font_small, y, h), lb, shows ? 0xE0E0E0 : 0x9A9A9A, tw);
     if (val[0]) text(&font_small, x + w - 10 - text_width(&font_small, val), text_mid(&font_small, y, h), val, 0xC0C0C0);
 }
+static int loop_flag_x = -1;   /* the selected clip's loop edge the wheel moves (Loop start / end), drawn over the handles */
 static void ta_draw_lane(int track, int y, int h, int dim) {
     int tx = 0, tw = SW;
     double ppb = tw / ta_len;
@@ -927,12 +982,16 @@ static void ta_draw_lane(int track, int y, int h, int dim) {
             }
             if (edit) for (int gx = x0 + (x1 - x0) / 2 - 12; gx <= x0 + (x1 - x0) / 2 + 12; gx += 6)   /* grip: it can be taken */
                 fill(gx, y + 2 + nb - 9, 3, 3, shade(cc, 35));
-            if (sel && c->looping) {   /* the clip's loop region, at its first occurrence in the clip */
+            if (sel && c->looping) {   /* the clip's loop brace, at its first occurrence in the clip; in Loop start / end
+                                          * gold, the edge the wheel moves marked */
                 double lx0 = c->start + (c->loop_start - c->start_marker), lx1 = lx0 + (c->loop_end - c->loop_start);
-                int a0 = (int)((lx0 - ta_start) * ppb), a1 = (int)((lx1 - ta_start) * ppb);
+                int a0 = (int)((lx0 - ta_start) * ppb), a1 = (int)((lx1 - ta_start) * ppb), ra0 = a0, ra1 = a1;
                 if (a0 < x0) a0 = x0;
                 if (a1 > x1) a1 = x1;
-                if (a1 > a0) fill(a0, y + h - 14, a1 - a0, 8, 0xE0E0E0);
+                int lp = edit && ta_looping_sub() && !es.active;
+                if (lp && a1 > a0) fill(a0, y + h - 16, a1 - a0, 12, 0x161616);   /* a dark edge: readable on any clip colour */
+                if (a1 > a0) fill(a0, y + h - 14, a1 - a0, 8, lp ? 0xC8A040 : 0xE0E0E0);
+                loop_flag_x = lp && a1 > a0 ? (ta_edge == EDGE_START ? ra0 : ra1) : -1;
             }
             if (sel) { fill(x0, y + 1, x1 - x0, 3, 0xFFFFFF); fill(x0, y + h - 4, x1 - x0, 3, 0xFFFFFF);
                        fill(x0, y + 1, 3, h - 2, 0xFFFFFF); fill(x1 - 3, y + 1, 3, h - 2, 0xFFFFFF); }
@@ -946,6 +1005,17 @@ static void ta_draw_lane(int track, int y, int h, int dim) {
                     for (int k = -1; k <= 1; k++) fill(hx + TA_HANDLE_W / 2 - 1 + k * 5, hy + hh / 2 - 10, 2, 20, on ? 0x3A2A08 : 0x6A6A6A);
                 }
             }
+            if (sel && loop_flag_x >= x0 - 1 && loop_flag_x <= x1 + 1) {   /* Loop start / end: the brace's edge the wheel
+                                                                      * moves, over the handles: a gold flag on the bar */
+                int fx = ta_edge == EDGE_START ? loop_flag_x : loop_flag_x - 6;
+                if (fx < x0) fx = x0;
+                if (fx + 6 > x1) fx = x1 - 6;
+                int tx = ta_edge == EDGE_START ? fx + 6 : fx - 14;
+                fill(fx - 2, y + h - 42, 10, 38, 0x161616); fill(tx - 2, y + h - 42, 18, 12, 0x161616);
+                fill(fx, y + h - 40, 6, 34, 0xC8A040);
+                fill(tx, y + h - 40, 14, 8, 0xC8A040);
+            }
+            loop_flag_x = -1;
         }
     }
     char nm[64]; snprintf(nm, sizeof nm, "%s", song.t[track].name);
@@ -1015,6 +1085,7 @@ static void draw_ghost(int y0, int main_h, int above, int below, double ppb) {
         content_shift = 0;
     }
     int cx0 = gx0 < 0 ? 0 : gx0, cx1 = gx1 > SW ? SW : gx1;
+    if (c && gh > 40 && clip_one_loop(c) && cx1 > cx0) fill(cx0, gy + gh - 14, cx1 - cx0, 8, 0xE0E0E0);   /* its loop goes along */
     uint32_t fc = es_overlap() ? 0xFF3B30 : ACCENT;
     if (flashing(FLASH_GHOST) && fmod(now_s() * 8, 2) < 1) fc = 0xFFFFFF;
     fill(cx0, gy, cx1 - cx0, 3, fc); fill(cx0, gy + gh - 3, cx1 - cx0, 3, fc);
@@ -1330,7 +1401,13 @@ static void es_commit(void) {   /* place the picked-up clip: ONE operation (and 
         live_cmd("clip_edit %d %.4f %d %.4f %.4f %.4f %d", es.track, es.start, es.new_track,
                  final_start, es.keep_from, es.keep_to, es.copy);
         struct m_clip *c = ta_selected_clip();   /* optimistic local update until Live's structure arrives */
-        if (c && !es.copy) { c->track = es.new_track; c->start = final_start; c->end = final_start + (es.keep_to - es.keep_from); }
+        if (c && !es.copy) {
+            int one = clip_one_loop(c);
+            c->track = es.new_track; c->start = final_start; c->end = final_start + (es.keep_to - es.keep_from);
+            if (one) {   /* one loop stays one loop: its loop from the start marker to the clip's end */
+                c->start_marker += es.keep_from; c->loop_start = c->start_marker; c->loop_end = c->start_marker + (c->end - c->start);
+            }
+        }
         ta_sel_track = es.new_track; ta_sel_start = final_start;
         if (es.new_track != tp.sel) sel_track(es.new_track);   /* follow the clip to its new track */
     }
@@ -1339,6 +1416,7 @@ static void es_commit(void) {   /* place the picked-up clip: ONE operation (and 
 /* placing without the explicit press (leaving the edit, Q-Link pause): never over another clip */
 static void ta_warn(int kind) { ta_flash = kind; ta_flash_t = now_s(); model_dirty = 1; }
 static int es_commit_auto(void) {
+    cp_flush();   /* a region turn waiting for its rest goes first */
     if (!es.active) return 1;
     if (es_overlap()) { ta_warn(FLASH_GHOST); return 0; }
     es_commit();
@@ -1346,6 +1424,7 @@ static int es_commit_auto(void) {
 }
 #define ES_QLINK_PLACE_AFTER 0.8
 static void es_tick(double t) {
+    cp_tick(t);
     if (es.active && es.ql_last > 0 && !qlink_touched && t - es.ql_last > ES_QLINK_PLACE_AFTER) {
         es.ql_last = 0;
         es_commit_auto();
@@ -1355,15 +1434,29 @@ static void es_tick(double t) {
     if (fs != flash_shown) { flash_shown = fs; model_dirty = 1; }
 }
 static int loop_acc[4];
+/* a looped clip's loop that ends past the clip: Live's clip shows only its first part, so the script lengthens the clip
+ * until the loop's first pass is whole (up to the next clip); the same here until the structure comes */
+static void clip_loop_shown(struct m_clip *c) {
+    if (!c->looping) return;
+    double end = c->start + (c->loop_end - c->start_marker), lim = 1e12;
+    for (int k = 0; k < song.nc; k++) {
+        const struct m_clip *o = &song.c[k];
+        if (o != c && o->track == c->track && o->end > o->start && o->start >= c->end - 1e-6 && o->start < lim) lim = o->start;
+    }
+    if (end > lim) end = lim;
+    if (end > c->end + 1e-6) c->end = end;
+}
 static void loop_wheel(int d, int fine) {   /* Loop mode: the wheel moves the active loop edge, sent right away */
     struct m_clip *c = ta_selected_clip();
     if (!c) return;
+    cp_begin(c, CP_LOOP);
     double g = ta_grid(), st = fine ? fine_step(g) : g, ls = c->loop_start, le = c->loop_end;
     if (ta_edge == EDGE_START) { ls = snap(ls + d * st, st); if (ls < 0) ls = 0; if (ls > le - 0.0625) ls = le - 0.0625; }
     else { le = snap(le + d * st, st); if (le < ls + 0.0625) le = ls + 0.0625; }
     c->loop_start = ls; c->loop_end = le;
-    live_cmd("clip_loop_region %d %.4f %.4f %.4f", c->track, c->start, ls, le);
-    model_dirty = 1;
+    if (!c->looping) { c->start_marker = ls; c->end = c->start + (le - ls); }   /* unlooped: the clip's start / end */
+    clip_loop_shown(c);
+    cp_set(c, "clip_loop_region %d %.4f %.4f %.4f", c->track, c->start, ls, le);
 }
 static void clip_loop_toggle(void) {
     struct m_clip *c = ta_selected_clip();
@@ -1454,6 +1547,7 @@ static void ta_wheel(int d, int shift) {
 /* wheel press: place a carried / pending clip; in Select, Edit on the selected clip (the clip opens by a double
  * tap, Sample Edit or the action row's Open) */
 static void ta_press(void) {
+    if (cp.on && !cp.sent) { cp_flush(); return; }   /* a region turn: placed now */
     if (es.active) { es_commit(); return; }
     if (!ta_selected_clip()) { ta_warn(FLASH_LANE); return; }
     if (ta_mode == TA_SELECT) { ta_mode = TA_EDIT; model_dirty = 1; }

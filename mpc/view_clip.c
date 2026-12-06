@@ -105,14 +105,17 @@ static void cl_bbs(double beats, int is_len, char *b, size_t n) {
 }
 
 /* ---- the Clip tab: the clip's region ---- */
-/* Live's own fields: looped, the loop brace (start, length) and the start marker (where play begins); unlooped, the
- * clip's start and end, which Live keeps as loop_start / loop_end (its start / end markers cannot be set then), and
- * the arrangement length follows them. Fields that do not apply are shown dim and the Q-Link does nothing. */
+/* Live's own fields: looped, the loop brace (start, length), the start marker (where play begins) and End, where the
+ * clip ends in the arrangement (in clip time: the start marker plus its length; past the loop the loop repeats); a
+ * loop that ends past the clip lengthens the clip until its first pass is whole, and a clip that is one loop (a new
+ * MIDI clip) stays one loop when its End moves. Unlooped, the clip's start and end, which Live keeps as loop_start /
+ * loop_end (its start / end markers cannot be set then), and the arrangement length follows them. Fields that do not
+ * apply are shown dim and the Q-Link does nothing. */
 static void cl_region(const struct m_clip *c, double v[4], int live[4]) {
     v[0] = c->loop_start; v[1] = c->loop_end - c->loop_start;
     v[2] = c->looping ? c->start_marker : c->loop_start;
     v[3] = c->looping ? c->start_marker + (c->end - c->start) : c->loop_end;
-    live[0] = live[1] = c->looping; live[2] = 1; live[3] = !c->looping;
+    live[0] = live[1] = c->looping; live[2] = live[3] = 1;
 }
 static struct m_clip *cl_clip(void) {
     if (pr_is_open()) {
@@ -342,15 +345,29 @@ static void cl_qturn(int q, int d, int fine) {
         if (c->looping && q == 2) {   /* the start marker, inside the clip's content */
             double sm = c->start_marker + step;
             if (sm < -1e3 || sm >= le) return;
-            c->start_marker = sm; live_cmd("clip_region %d %.4f start %.4f", c->track, c->start, sm);
+            cp_begin(c, CP_START);
+            c->start_marker = sm; cp_set(c, "clip_region %d %.4f start %.4f", c->track, c->start, sm);
+            ui_dirty_view(&vw_clip);
+            return;
+        }
+        if (c->looping && q == 3) {   /* End: the clip's length in the arrangement (the script's clip edit) */
+            double len = c->end - c->start + step;
+            if (len < 0.25) return;
+            int one = clip_one_loop(c);
+            cp_begin(c, CP_END);
+            c->end = c->start + len;
+            if (one) c->loop_end = c->loop_start + len;   /* one loop stays one (the script's _follow_loop) */
+            cp_set(c, "clip_region %d %.4f end %.4f", c->track, c->start, len);
             ui_dirty_view(&vw_clip);
             return;
         }
         if (q == 0) { ls += step; le += step; } else if (q == 1 || q == 3) le += step; else ls += step;   /* unlooped: start / end */
         if (le - ls < 0.25 || ls < -1e3) return;
+        cp_begin(c, CP_LOOP);
         c->loop_start = ls; c->loop_end = le;
         if (!c->looping) { c->start_marker = ls; c->end = c->start + (le - ls); }   /* the arrangement follows */
-        live_cmd("clip_region %d %.4f loop %.4f %.4f", c->track, c->start, ls, le);
+        else clip_loop_shown(c);   /* a loop past the clip's end lengthens it */
+        cp_set(c, "clip_region %d %.4f loop %.4f %.4f", c->track, c->start, ls, le);
         ui_dirty_view(&vw_clip);
         return;
     }
@@ -434,8 +451,10 @@ static const char *const cl_help_audio[] = {
     NULL};
 static const char *const cl_help_props[] = {
     "=Clip: Clip", "",
-    "Q-Links", "Loop start, Loop length, Start, End (by the beat; Shift: 1/16); what does not apply is dim",
-    "Loop", "the clip's loop on / off: looped, Loop start / length and Start; unlooped, Start and End",
+    "Q-Links", "Loop start, Loop length, Start, End (by the beat; Shift: 1/16), sent 0.8 s after the turn rests (one undo step); what does not apply is dim",
+    "Loop length", "past the clip's end the clip grows until the loop plays once whole",
+    "End", "where the clip ends in the arrangement; a clip that is one loop keeps its loop as long as itself",
+    "Loop", "the clip's loop on / off: looped, Loop start / length, Start and End; unlooped, Start and End",
     "Notes, Audio", "back to the notes or the waveform",
     "-", "back",
     NULL};

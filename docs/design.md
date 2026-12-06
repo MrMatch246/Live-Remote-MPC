@@ -159,8 +159,15 @@ One track large with its clips, its neighbours as thin strips. Two modes in the 
 - **Select**: the wheel walks the track's clips in time order, a tap selects one, a double tap on a clip's name bar
   enters Edit and on its body opens the Clip view. Shift + wheel: the previous / next track.
 - **Edit**: the selected clip can be dragged (also to a neighbour track; red over another clip: a wheel press places
-  it, - puts it back), its handles trimmed, its loop set. The wheel does what is lit: Move, Trim start / end (placed
-  0.8 s after the wheel rests), Loop start / end (at once); Shift: by 1/16. **Looping** switches the clip's loop.
+  it, - puts it back), its handles trimmed, its loop set. The wheel does what is lit: Move, Trim start / end, Loop
+  start / end, shown at once and placed 0.8 s after the wheel rests or by a wheel press (one undo step; Undo before
+  that puts it back); Shift: by 1/16. **Looping** switches the clip's loop.
+  - **Trim start / end** (and the handles) move the clip's edges in the arrangement. A clip whose loop is all of it (a
+    new MIDI clip) stays one loop: its loop goes with the edge. Otherwise, as in Live, the loop repeats past its end
+    or is cut inside it.
+  - **Loop start / end** move the loop brace, the bar under the clip (gold in these modes, the moving edge flagged).
+    A loop that ends past the clip lengthens the clip until the loop plays once whole, up to the next clip (never
+    over it); a shorter loop repeats inside the clip. The loop is never switched off and on by hand for this.
 - Ruler: a tap sets the playhead; a drag sets Live's loop on the grid (Shift: 1/16).
 - Clips are edited the way Live edits them: lengthening moves the clip's own markers, so the clip keeps all its data.
   An unwarped audio clip cannot be lengthened past its file's ends. A move is Live's duplicate and delete; whether
@@ -182,8 +189,10 @@ One track large with its clips, its neighbours as thin strips. Two modes in the 
 - **Audio**: the waveform with its warp markers. The wheel walks the markers; a press picks one up and places it; +
   adds one after the selected one (else at the playhead), with its sample time taken from Live so the audio stays where
   it is; Erase deletes it.
-- **Clip tab**: Loop start, Loop length, Start, End on the Q-Links (by the beat; Shift: 1/16), and the clip's loop
-  switch.
+- **Clip tab**: Loop start, Loop length, Start, End on the Q-Links (by the beat; Shift: 1/16; a turn is sent when it
+  rests, one undo step), and the clip's loop switch. Looped, End is where the clip ends in the arrangement (a clip
+  that is one loop keeps its loop as long as itself) and a Loop length past the clip lengthens it, as Loop end at
+  Track level; unlooped, Start and End are the clip's own start and end.
 - **Transform and Generate tabs** (MIDI clips, between Notes and Clip): the tools of the extensions (section 19). The
   tab lists the tools; a press or a tap picks one and its result is in Live at once. The pane is then the tool's panel
   (its parameters as cells, the Q-Link bank framed in gold) above the piano roll, which only scrolls and zooms there.
