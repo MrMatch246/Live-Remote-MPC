@@ -22,7 +22,7 @@ for f in lrmpc udprelay; do
     [ -f "$B/$f" ] || { echo "no development build: sh mpc/build.sh --dev"; exit 1; }
 done
 # never a stale binary: lrmpc must be newer than every source it is built from
-STALE="$(find "$DIR" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) ! -name lrplay.c ! -name lrwifi.c -newer "$B/lrmpc" | head -3)"
+STALE="$(find "$DIR" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) ! -name lrplay.c ! -name lrwifi.c -newer "$B/lrmpc" | head -3; find "$DIR/../extensions" \( -name '*.c' -o -name '*.h' \) -newer "$B/lrmpc" | head -3)"
 if [ -n "$STALE" ]; then echo "mpc/build/dev/lrmpc is older than $(echo $STALE): sh mpc/build.sh --dev"; exit 1; fi
 if [ -f "$B/lrlink" ] && [ -n "$(find "$DIR/lrlink.cpp" "$DIR/lrbt.c" "$DIR/a2dp.c" "$DIR/a2dp_conf.c" "$DIR/a2dp.h" "$DIR/sdbus.h" -newer "$B/lrlink")" ]; then
     echo "mpc/build/dev/lrlink or lrbt is stale: sh mpc/build_audio.sh --dev"; exit 1; fi

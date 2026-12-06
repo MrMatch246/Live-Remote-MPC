@@ -1,0 +1,367 @@
+# xsession: the script's half of an extension tool's apply flow (Transform / Generate, extensions/lrx.h).
+#
+# The MPC computes the notes (its extensions run there); the script writes them into Live. One session at a time:
+#   xs_begin <sid> <track> clip <start> 0 <policy>          an existing clip (arrangement start, or -(scene + 1))
+#   xs_begin <sid> <track> slot <scene> <length> <policy>   a new clip in an empty Session slot, made at the first write
+#   xs_begin <sid> <track> range <start> <length> <policy>  a new clip in the arrangement, made at the first write
+#                                                    policy (ask, apply, discard): how the session ends if the MPC goes
+#                                                    silent (ask: discard)
+#   xs_in <sid> <k> <n> <id> <id> ...                part k of n of the input: the ids of the clip's notes the result
+#                                                    replaces (none: "-")
+#   xs_put <sid> <seq> <k> <n> <note> <note> ...     part k of n of result seq; a note is
+#                                                    pitch:start:duration:velocity:mute:chance:velocity range:release
+#   xs_commit <sid> <seq> <name>                     Apply: result seq stays, as one undo step named <name>
+#   xs_cancel <sid> <name>                           Cancel: the clip back as it was (a created clip deleted)
+# Answers (state lines):
+#   XS <sid> ok <seq>        result seq is in Live
+#   XS <sid> held            an MPC command that makes an undo step arrived while the session is open: it waits until
+#                            the MPC applies or cancels (so the session stays one step of its own)
+#   XS <sid> done apply|discard   the session ended
+#   XS <sid> gone            the session is unknown or its clip went: the MPC closes it
+#   XS <sid> failed          Live refused the result (no MIDI clip can be made there): the MPC closes it
+#   XS <sid> stale           the input names notes the clip no longer has (the MPC showed an older state): nothing
+#                            was written; the MPC reads the clip again
+#
+# Undo: the first write opens a gesture in the journal (undosteps.py) that stays open, pinned, for the whole session:
+# every write joins Live's one open step. Apply closes it with the tool's name; Cancel closes it and undoes that one
+# step, which restores the clip exactly (its notes with their ids, or no clip). Should the undo not bring the notes
+# back (a change in Live's window split the step), the original notes are written back as a step of their own.
+# Commands repeat (UDP may lose one): every command is idempotent for its sid / seq.
+import time
+
+SILENT = 4.0      # the MPC silent this long with a session open: it ends by the policy the MPC gave (ask: discard)
+VERIFY = 1.0      # seconds after a cancel's undo in which the clip must be back as it was
+
+
+def _note_spec(Live, f):
+    pitch, start, dur, vel = int(f[0]), float(f[1]), float(f[2]), float(f[3])
+    kw = dict(pitch=max(0, min(127, pitch)), start_time=start, duration=max(1.0 / 256, dur), velocity=max(1.0, min(127.0, vel)))
+    if len(f) > 4:
+        kw["mute"] = f[4] == "1"
+    if len(f) > 5:
+        kw["probability"] = max(0.0, min(1.0, float(f[5])))
+    if len(f) > 6:
+        kw["velocity_deviation"] = max(-127.0, min(127.0, float(f[6])))
+    if len(f) > 7:
+        kw["release_velocity"] = max(0.0, min(127.0, float(f[7])))
+    return Live.Clip.MidiNoteSpecification(**kw)
+
+
+def _all_notes(c):
+    if hasattr(c, "get_all_notes_extended"):
+        return list(c.get_all_notes_extended())
+    return list(c.get_notes_extended(0, 128, -100000.0, 200000.0))
+
+
+def _spec_of(Live, n):
+    """a note as it is in Live, to be written back exactly"""
+    kw = dict(pitch=n.pitch, start_time=n.start_time, duration=n.duration, velocity=n.velocity)
+    for k in ("mute", "probability", "velocity_deviation", "release_velocity"):
+        if hasattr(n, k):
+            kw[k] = getattr(n, k)
+    return Live.Clip.MidiNoteSpecification(**kw)
+
+
+def _sig(n):
+    return (n.pitch, round(n.start_time, 4), round(n.duration, 4), round(float(n.velocity), 2),
+            bool(getattr(n, "mute", False)), round(float(getattr(n, "probability", 1.0)), 3))
+
+
+class Session(object):
+    def __init__(self, sid, track, where, a, b, policy, now):
+        self.sid, self.track, self.where, self.policy = sid, track, where, policy
+        self.start = a              # clip: its start (or -(scene + 1)); range: the new clip's start; slot: the scene
+        self.length = b             # slot / range: the new clip's length
+        self.in_parts, self.in_n = {}, None
+        self.puts = {}              # seq -> ({k: [fields...]}, n, when its first part came)
+        self.applied = -1           # the result seq in Live
+        self.live_ids = None        # the note ids the next write removes: the input's, then those it added
+        self.wrote = False          # Live has a result (the gesture is open)
+        self.created = False        # the clip was made by this session
+        self.original = None        # [specs] of the clip before (an existing clip), for the check after a cancel
+        self.orig_sig = None
+        self.name = "Tool"
+        self.held = []              # command lines waiting for the session's end
+        self.told_t = 0.0           # when the MPC was last told that commands wait
+        self.t = now                # the MPC's last word about it
+
+
+class Stale(Exception):
+    """the MPC's input names notes the clip no longer has: it saw an older state of the clip"""
+
+
+class XSessions(object):
+    """the apply flow. host: the LiveRemote control surface (tracks, journal, readers, sending)"""
+    OPS = frozenset(("xs_begin", "xs_in", "xs_put", "xs_commit", "xs_cancel"))
+
+    def __init__(self, host, log, clock=time.time):
+        self._h = host
+        self._log = log
+        self._clock = clock
+        self.s = None
+        self._verify = None    # (deadline, sid, track, where, start, original signature, specs) after a cancel's undo
+        self._done = {}        # sid -> the answer of an ended session (a repeated commit / cancel gets it again)
+        self._settle = None    # (when, entry): an applied session's journal entry, read again once Live has settled
+
+    # ---- the clip ----
+    def _clip(self, s):
+        t = s.track
+        if t == None:   # noqa: E711 - deleted
+            return None
+        try:
+            if s.where == "slot" or (s.where == "clip" and s.start < 0):
+                scene = int(s.start) if s.where == "slot" else int(round(-s.start)) - 1
+                slot = t.clip_slots[scene]
+                return slot.clip if slot.has_clip and slot.clip.is_midi_clip else None
+            return next((c for c in t.arrangement_clips if abs(c.start_time - s.start) < 1e-3 and c.is_midi_clip), None)
+        except (IndexError, AttributeError):
+            return None
+
+    def _create(self, s):
+        t = s.track
+        if s.where == "slot":
+            slot = t.clip_slots[int(s.start)]
+            if not slot.has_clip:
+                slot.create_clip(max(1.0, s.length))
+        else:
+            # Live's selection, detail clip and position stay the Mac's (as for every arrangement edit of the MPC)
+            self._h._keeping_live_view(lambda: t.create_midi_clip(s.start, max(1.0, s.length)))
+        s.created = True
+        return self._clip(s)
+
+    def _readers(self, s):
+        h = self._h
+        ti = h._index_of(s.track)
+        if s.where == "slot":
+            return [h._notes_reader(ti, -(int(s.start) + 1)), h._session_reader()]
+        if s.where == "range":
+            return [h._notes_reader(ti, s.start)] + h._clips_of(ti)
+        return [h._notes_reader(ti, s.start)] + (h._clips_of(ti) if s.start >= 0 else [])
+
+    # ---- commands ----
+    def command(self, w):
+        op = w[0]
+        try:
+            sid = int(w[1])
+        except (IndexError, ValueError):
+            return []
+        if op == "xs_begin":
+            return self._begin(sid, w)
+        if sid in self._done and (self.s is None or self.s.sid != sid):
+            return ["XS %d %s" % (sid, self._done[sid])] if op in ("xs_commit", "xs_cancel") else []
+        s = self.s
+        if s is None or s.sid != sid:
+            return ["XS %d gone" % sid]
+        s.t = self._clock()
+        if op == "xs_in":
+            k, n = int(w[2]), int(w[3])
+            s.in_n = n
+            s.in_parts[k] = [int(x) for x in w[4:] if x != "-"]
+            return self._try_apply(s)
+        if op == "xs_put":
+            seq, k, n = int(w[2]), int(w[3]), int(w[4])
+            if seq <= s.applied:
+                return ["XS %d ok %d" % (sid, s.applied)]
+            for old in [q for q in s.puts if q < seq]:
+                del s.puts[old]   # a newer result: the older one is never written
+            parts = s.puts.setdefault(seq, ({}, n, self._clock()))[0]
+            parts[k] = [x.split(":") for x in w[5:] if x != "-"]
+            return self._try_apply(s)
+        if op == "xs_commit":
+            seq = int(w[2])
+            s.name = " ".join(w[3:]) or s.name
+            if s.wrote and s.applied < seq and seq in s.puts and self._clock() - s.puts[seq][2] < 1.0:
+                return []   # its last parts may still come (the MPC repeats the commit)
+            return self._end(s, True)
+        if op == "xs_cancel":
+            s.name = " ".join(w[2:]) or s.name
+            return self._end(s, False)
+        return []
+
+    def _begin(self, sid, w):
+        if self.s is not None and self.s.sid == sid:
+            return []
+        if self.s is not None:   # an older session the MPC no longer has: it ends by its policy
+            out = self._end(self.s, self.s.policy == "apply")
+            self._h._send(out)
+        h = self._h
+        try:
+            t = h._tracks[int(w[2])][1]
+            where = w[3]
+            a, b = float(w[4]), float(w[5])
+            policy = w[6] if len(w) > 6 else "ask"
+        except (IndexError, ValueError):
+            return ["XS %d gone" % sid]
+        if where not in ("clip", "slot", "range"):
+            return ["XS %d gone" % sid]
+        s = Session(sid, t, where, a, b, policy, self._clock())
+        if where == "clip":
+            c = self._clip(s)
+            if c is None:
+                return ["XS %d gone" % sid]
+            import Live
+            notes = _all_notes(c)
+            s.original = [_spec_of(Live, n) for n in notes]
+            s.orig_sig = sorted(_sig(n) for n in notes)
+        elif where == "slot":
+            try:
+                if t.clip_slots[int(a)].has_clip:
+                    return ["XS %d gone" % sid]
+            except (IndexError, AttributeError):
+                return ["XS %d gone" % sid]
+        self.s = s
+        return []
+
+    def _try_apply(self, s):
+        """write the newest complete result, once the input is whole"""
+        if s.in_n is None or len(s.in_parts) < s.in_n:
+            return []
+        if not s.puts:
+            return []
+        seq = max(s.puts)
+        parts, n, _t = s.puts[seq]
+        if len(parts) < n:
+            return []
+        notes = [f for k in range(n) for f in parts[k]]
+        del s.puts[seq]
+        if s.live_ids is None:
+            s.live_ids = [i for k in range(s.in_n) for i in s.in_parts[k]]
+        j = self._h._journal
+
+        def write():
+            import Live
+            c = self._clip(s)
+            if c is None:
+                if s.where == "clip" or s.created:
+                    raise LookupError("clip gone")
+                c = self._create(s)
+                if c is None:
+                    raise LookupError("clip not made")
+            have = set(n.note_id for n in _all_notes(c)) if s.live_ids else set()
+            if not s.wrote and any(i not in have for i in s.live_ids):
+                raise Stale()   # nothing written: the MPC reads the clip again and the tool starts afresh
+            gone = [i for i in s.live_ids if i in have]
+            if gone:
+                c.remove_notes_by_id(tuple(gone))
+            before = set(n.note_id for n in _all_notes(c))
+            specs = tuple(_note_spec(Live, f) for f in notes)
+            ids = c.add_new_notes(specs) if specs else ()
+            if specs and not ids:   # (an API without the new ids: the notes that were not there before)
+                ids = [n.note_id for n in _all_notes(c) if n.note_id not in before]
+            s.live_ids = list(ids or ())
+
+        try:
+            if j is not None:
+                j.gesture(("xs", s.sid), write, extra=self._readers(s), name=lambda: s.name)
+                j.pin(("xs", s.sid))
+            else:
+                write()
+        except Exception as e:  # noqa: BLE001 - the clip went (gone), changed (stale), or Live refused it (failed)
+            why = "gone" if isinstance(e, LookupError) else "stale" if isinstance(e, Stale) else "failed"
+            if why == "failed":
+                self._log("xs write: %r" % (e,))
+            self.s = None
+            if j is not None:
+                j.unpin()
+                g = j._open
+                if g is not None and g["key"] == ("xs", s.sid):   # what this session wrote goes back
+                    j.close()
+                    if j.undos and j.undos[-1].name == s.name:
+                        j.run("undo")
+            self._done[s.sid] = why
+            return ["XS %d %s" % (s.sid, why)]
+        s.wrote = True
+        s.applied = seq
+        return ["XS %d ok %d" % (s.sid, seq)]
+
+    def _end(self, s, apply):
+        """Apply: the gesture closes as one named step; Cancel: closes and is undone (one step), checked afterwards"""
+        j = self._h._journal
+        self.s = None
+        out = []
+        if s.wrote and j is not None:
+            j.unpin()
+            n0 = len(j.undos)
+            j.close()
+            if apply and len(j.undos) > n0:   # Live may settle the notes after the tick: the entry takes that then
+                self._settle = (self._clock() + 0.3, j.undos[-1])
+            if not apply:
+                j.run("undo", quiet=True)   # the MPC says "Discarded" itself
+                self._verify = (self._clock() + VERIFY, s)
+        elif s.wrote and not apply:   # (no journal: the tests' minimal script) write the original back
+            self._restore(s)
+        word = "apply" if apply else "discard"
+        self._done[s.sid] = "done " + word
+        for k in list(self._done)[:-16]:
+            del self._done[k]
+        out.append("XS %d done %s" % (s.sid, word))
+        self._h._requeue(s.held)
+        return out
+
+    def _restore(self, s):
+        """the clip as it was without Live's undo: the original notes written back (a created clip deleted)"""
+        import Live
+        c = self._clip(s)
+        if s.created or s.original is None:
+            if c is not None:
+                if s.where == "slot":
+                    s.track.clip_slots[int(s.start)].delete_clip()
+                else:
+                    s.track.delete_clip(c)
+            return
+        if c is None:
+            return
+        c.remove_notes_by_id(tuple(n.note_id for n in _all_notes(c)))
+        if s.original:
+            c.add_new_notes(tuple(s.original))
+
+    def _same_as_before(self, s):
+        c = self._clip(s)
+        if s.created or s.original is None:
+            return c is None
+        return c is not None and sorted(_sig(n) for n in _all_notes(c)) == s.orig_sig
+
+    # ---- every tick ----
+    def tick(self, now, mpc_silent_for):
+        out = []
+        if self._settle is not None and now >= self._settle[0]:
+            _t, e = self._settle
+            self._settle = None
+            j = self._h._journal
+            if j is not None and j.undos and j.undos[-1] is e:   # (still the latest: nothing undone or done since)
+                cur = j.read(e.readers) or {}
+                for k, (label, b, a) in list(e.change.items()):
+                    if k in cur and cur[k][1] != a:
+                        e.change[k] = (label, b, cur[k][1])   # what Live made of it, so its Undo is recognised
+        if self._verify is not None and now >= self._verify[0]:
+            _t, s = self._verify
+            self._verify = None
+            try:
+                if not self._same_as_before(s):   # Live's undo did not bring it back whole
+                    self._log("xs: the undo left the clip changed; writing the original back")
+                    j = self._h._journal
+                    if j is not None:
+                        j.action("%s discarded" % s.name, lambda: self._restore(s), extra=self._readers(s))
+                    else:
+                        self._restore(s)
+            except Exception as e:  # noqa: BLE001
+                self._log("xs verify: %r" % (e,))
+        s = self.s
+        if s is not None and s.held and now - s.told_t > 1.0:   # (the answer may have been lost)
+            s.told_t = now
+            out.append("XS %d held" % s.sid)
+        if s is not None and mpc_silent_for > SILENT and now - s.t > SILENT:
+            out += self._end(s, s.policy == "apply")   # never left half done: the MPC's policy, else discard
+        return out
+
+    def holds(self, line, makes_step):
+        """an MPC command line that makes an undo step while a session has written: it waits (True)"""
+        s = self.s
+        if s is None or not s.wrote or not makes_step:
+            return False
+        s.held.append(line)
+        del s.held[:-64]
+        if self._clock() - s.told_t > 1.0:
+            s.told_t = self._clock()
+            self._h._send(["XS %d held" % s.sid])
+        return True

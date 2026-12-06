@@ -1,15 +1,30 @@
 /* view_clip.c: Clip (Sample Edit; Open Track or double tap / wheel press on a clip in Song), the lower pane.
  *
  * Tabs in the action row: Notes (MIDI: the piano roll, pianoroll.c) or Audio (audio: waveform, warp markers, loop,
- * start / end: views.c's clip view), and Clip (loop, start / end, name; the Q-Links edit them).
+ * start / end: views.c's clip view), Transform and Generate (MIDI: the extensions' tools, cliptool.c), and Clip (loop,
+ * start / end, name; the Q-Links edit them).
  * It opens the selected clip; else the MIDI clip under the playhead on the selected track, else that track's audio
  * clip nearest the playhead. Without a clip there Sample Edit opens nothing (cl_can_open). The pads play as anywhere.
  * Notes: wheel = notes (Shift: fine), wheel press = commit the edits, Q-Links = position, pitch, length, velocity of
  * the selection; Copy = duplicate the selection, Erase = delete it, + = add a note; touch: the piano roll's own
  * (tap, band select, drag, pinch). - leaves the clip (its edits go to Live as one undo step). */
 
-enum { CL_NOTES, CL_AUDIO, CL_PROPS };
+enum { CL_NOTES, CL_AUDIO, CL_PROPS, CL_TOOL };   /* CL_TOOL: Transform or Generate (ct_point) */
 static int cl_tab = CL_NOTES, cl_midi = 1;
+static void cl_tab_notes(void) { cl_tab = cl_midi ? CL_NOTES : CL_AUDIO; ct_point = 0; ui_dirty_view(&vw_clip); model_dirty = 1; }
+static int cl_tool_tab(void) { return cl_midi && cl_tab == CL_TOOL; }
+/* a new clip's place, before Live has it: the piano roll opens on it (the script streams it once it exists) */
+static void pr_open_new(int track, int target, double start, double length) {
+    es_commit_auto();
+    memset(&pr, 0, sizeof pr);
+    pr.open = 1; pr.loaded = 1; pr.track = track; pr.track_id = song.t[track].id;
+    pr.clip_start = target == LRX_NEW_SLOT ? -(start + 1) : start;
+    pr.loop_start = 0; pr.loop_end = length; pr.length = length; pr.looping = 1; pr.start_marker = 0;
+    pr_nexp = 0; pr_cur = -1; pr_dirty_t = 0; pr_fitted = 0;
+    pr_fit();
+    live_cmd("pr_open %d %.4f", track, pr.clip_start);
+    model_dirty = 1;
+}
 
 static int cl_slot_track = -1, cl_slot_scene;   /* a Session clip to open (double tap in Session) */
 static int cl_can_open(void) {   /* a clip cl_open finds (pr_open_clip, cv_pick): the selected one on the selected
@@ -22,6 +37,12 @@ static int cl_can_open(void) {   /* a clip cl_open finds (pr_open_clip, cv_pick)
     return 0;
 }
 static int cl_open(void) {   /* the clip the view shows; 0: none */
+    if (ct_new.on) {   /* Generate into a new clip (Session, Song): its place */
+        if (ct_new.track < 0 || ct_new.track >= song.nt) { ct_new.on = 0; return 0; }
+        pr_open_new(ct_new.track, ct_new.target, ct_new.start, ct_new.length);
+        cl_midi = 1; cl_tab = CL_TOOL; ct_enter_tab(LRX_GENERATE);
+        return 1;
+    }
     if (cl_slot_track >= 0) {   /* from Session: that slot's clip */
         int t = cl_slot_track; cl_slot_track = -1;
         if (pr_open_slot(t, cl_slot_scene)) { cl_midi = 1; if (cl_tab == CL_AUDIO) cl_tab = CL_NOTES; return 1; }
@@ -31,8 +52,23 @@ static int cl_open(void) {   /* the clip the view shows; 0: none */
     if (cv_audio()) { cl_midi = 0; if (cl_tab == CL_NOTES) cl_tab = CL_AUDIO; return 1; }
     return 0;
 }
+static int ct_open_point;   /* the tab a Transform / Generate entry from another view asks for */
 static void cl_enter(void) {
-    if (!cl_open()) ui_flash("No clip on this track");
+    if (!cl_open()) { ui_flash("No clip on this track"); return; }
+    if (ct_open_point && cl_midi) { cl_tab = CL_TOOL; ct_enter_tab(ct_open_point); }
+    ct_open_point = 0;
+}
+/* Transform / Generate from the Song (a clip selected) or the Session (a clip, or an empty slot: a new clip) */
+static void cl_tool_open(int point) {
+    ct_new.on = 0; ct_open_point = point;
+    if (ui_focused_is(&vw_clip)) { cl_enter(); model_dirty = 1; } else ui_go(&vw_clip);
+}
+static void cl_tool_open_new(int target, int track, double start, double length) {
+    if (track < 0 || track >= song.nt || length <= 0) return;
+    if (xs.open) xs_leave(NULL, 0);
+    ct_new.on = 1; ct_new.target = target; ct_new.track = track; ct_new.start = start; ct_new.length = length;
+    if (pr_is_open()) pr_close();
+    if (ui_focused_is(&vw_clip)) { cl_open(); model_dirty = 1; } else ui_go(&vw_clip);
 }
 static const struct viewdef vw_song;
 /* the one selection: when the selected track changes elsewhere (Live, the Mixer, the device page's track list), the
@@ -41,6 +77,8 @@ static const struct viewdef vw_song;
 static void cl_follow(void) {
     int shown = pr_is_open() ? pr.track : !cl_midi && cv_clip() ? cv_clip()->track : -1;
     if (shown < 0 || tp.sel < 0 || tp.sel >= song.nt || tp.sel == shown) return;
+    if (xs.open) xs_leave(NULL, 0);   /* a tool's result: kept or discarded (the sheet asks, or the setting) */
+    ct_new.on = 0; if (cl_tab == CL_TOOL) cl_tab_notes();
     if (pr_is_open()) pr_close();   /* pending edits go to Live */
     if (cl_open()) { model_dirty = 1; return; }
     sg_open_track_at(-1);
@@ -51,6 +89,8 @@ static void cl_tick(double t) {
     if (ui_view_shown(&vw_clip)) cl_follow();
 }
 static void cl_leave(void) {
+    if (xs.open) xs_leave(NULL, 0);   /* a tool's result: kept or discarded (the sheet asks, or the setting) */
+    if (cl_tab == CL_TOOL && !xs.open) { ct_new.on = 0; cl_tab_notes(); }   /* (else when the session has ended) */
     if (pr_is_open()) pr_close();   /* pending edits go to Live */
 }
 
@@ -105,6 +145,10 @@ static void cl_draw_props(int x, int y, int w, int h) {
 
 /* the message line: which clip is open: arrangement "Bass 1 · Bass Loop 3 · bar 9–13", Session "· Scene 3" */
 static int cl_context(char *b, size_t n) {
+    if (cl_tool_tab() && ct_new.on && !xs.wrote) {   /* a new clip, before Live has it */
+        if (ct_new.target == LRX_NEW_SLOT) return clip_context(ct_new.track, "New clip", 0, 0, (int)ct_new.start, b, n);
+        return clip_context(ct_new.track, "New clip", ct_new.start, ct_new.start + ct_new.length, -1, b, n);
+    }
     if (pr_is_open()) {
         if (pr.clip_start < 0) {   /* a Session clip: its slot */
             int scene = (int)lround(-pr.clip_start) - 1;
@@ -121,10 +165,10 @@ static int cl_context(char *b, size_t n) {
  * The pane shows one of four things (cl_mode): the Clip tab, the piano roll, the audio editor or nothing (a MIDI clip
  * not open yet). Another one, or another clip, is the whole pane; inside one, the piano roll and the audio editor say
  * what changed (pianoroll.c pr_damage, views.c cv_damage); the Clip tab is drawn again when its numbers change. */
-struct cl_mode { int tab, midi, open, track; double start; };
+struct cl_mode { int tab, midi, open, track, point, list; double start; };
 static struct cl_mode cl_mode_now(void) {
     struct cl_mode m; memset(&m, 0, sizeof m);
-    m.tab = cl_tab; m.midi = cl_midi; m.open = pr_is_open();
+    m.tab = cl_tab; m.midi = cl_midi; m.open = pr_is_open(); m.point = ct_point; m.list = ct_list;
     if (cl_midi && m.open) { m.track = pr.track; m.start = pr.clip_start; } else if (!cl_midi) { m.track = cv_track; m.start = cv_start; }
     return m;
 }
@@ -146,11 +190,15 @@ static int cl_damage(int (*r)[4], int max) {
     int same = cl_seen_ok && !memcmp(&m, &cl_seen_mode, sizeof m);
     cl_seen_mode = m; cl_seen_ok = 1;
     if (cl_tab == CL_PROPS) { uint32_t k = cl_props_key(), was = cl_seen_props; cl_seen_props = k; return same && k == was ? 0 : -1; }
+    if (cl_tool_tab()) {   /* the panel or the list: whole; the piano roll under the panel: its own damage */
+        int n = m.open && !ct_list ? pr_damage(r, max) : 0;
+        return same && !ct_dirty ? n : -1;
+    }
     int n = cl_midi ? (m.open ? pr_damage(r, max) : 0) : cv_damage(r, max);   /* asked either way: it notes the state */
     return same ? n : -1;
 }
 static int cl_ph_rect(int *r) {
-    if (cl_tab == CL_PROPS) return 0;
+    if (cl_tab == CL_PROPS || (cl_tool_tab() && ct_list)) return 0;
     if (cl_midi) return pr_is_open() && pr_ph_rect(r);
     return cv_ph_rect(r);
 }
@@ -163,34 +211,56 @@ static void cl_draw(int x, int y, int w, int h, int focused) {
     cl_y = y; cl_h = h;
     if (!ui_region_on) cl_note_mode();
     if (cl_tab == CL_PROPS) { cl_draw_props(x, y, w, h); return; }
+    if (cl_tool_tab()) { ct_draw(x, y, w, h); return; }
     if (cl_midi && pr_is_open()) { pr_vy0 = y; pr_vy1 = y + h; pr_draw(); return; }
     lower_y = y; status_y = y + h;
     if (!cl_midi) draw_clip_view(); else fill(x, y, w, h, THEME_BG);
 }
 static void cl_wheel(int d, int shift) {
     if (cl_tab == CL_PROPS) return;
+    if (cl_tool_tab()) { ct_wheel(d, shift); return; }
     if (cl_midi) pr_wheel(d, shift); else cv_wheel(d, shift);
 }
-static void cl_press(void) { if (cl_midi) pr_press(); else cv_press(); }
+static void cl_press(void) { if (cl_tool_tab()) ct_press(); else if (cl_midi) pr_press(); else cv_press(); }
 static int cl_audio_shown(void) { return !cl_midi && cl_tab == CL_AUDIO; }   /* lrmpc.c: touch on the waveform */
-static int cl_notes_shown(void) { return cl_midi && cl_tab == CL_NOTES; }   /* lrmpc.c: touch on the piano roll */
+static int cl_notes_shown(void) { return cl_midi && (cl_tab == CL_NOTES || cl_tab == CL_TOOL); }   /* lrmpc.c: touch on
+                                                                     the piano roll (in a tool's tab: scroll and zoom) */
 static int cl_back(void) {   /* - : an edit mode of the notes (Move, Length, Velocity: entered by a press or the long
                                  press, the wheel edits) back to Select, as - leaves Track level's Edit; Draw is a tool
-                                 chosen on the row and stays; else the clip is left (the history goes back; leave commits) */
-    if (cl_notes_shown() && pr.open && (pr_mode == PRM_MOVE || pr_mode == PRM_LENGTH || pr_mode == PRM_VEL)) {
+                                 chosen on the row and stays; else the clip is left (the history goes back; leave commits).
+                                 A tool's tab: its list back to the tool, else Cancel (cliptool.c) */
+    if (cl_tool_tab()) return ct_back();
+    if (cl_tab == CL_NOTES && cl_midi && pr.open && (pr_mode == PRM_MOVE || pr_mode == PRM_LENGTH || pr_mode == PRM_VEL)) {
         pr_commit(); pr_mode = PRM_SELECT; pr_changed(); return 1;
     }
     return 0;
 }
 static void k_quantize(void);   /* ui.c: TC */
-enum { CLA_TAB_MAIN, CLA_TAB_PROPS, CLA_QUANTIZE, CLA_FOLD, CLA_KEY, CLA_MODE, CLA_LOOP };
+enum { CLA_TAB_MAIN, CLA_TAB_PROPS, CLA_QUANTIZE, CLA_FOLD, CLA_KEY, CLA_MODE, CLA_LOOP, CLA_TAB_TOOL, CLA_TOOLS,
+       CLA_REROLL, CLA_APPLY, CLA_CANCEL };
 static int cl_actions(struct uiact *a, int max) {
     int n = 0;
 #define CL_ADDG(i, g, ar, on_, lbl) do { if (n < max) { a[n].id = i; a[n].arg = ar; a[n].grp = g; a[n].on = on_; snprintf(a[n].label, sizeof a[n].label, "%s", lbl); n++; } } while (0)
 #define CL_ADD(i, on_, lbl) CL_ADDG(i, 0, 0, on_, lbl)
-    CL_ADD(CLA_TAB_MAIN, cl_tab != CL_PROPS, cl_midi ? "Notes" : "Audio");
-    CL_ADD(CLA_TAB_PROPS, cl_tab == CL_PROPS, "Clip");
-    if (cl_midi && cl_tab != CL_PROPS) {
+    if (cl_tool_tab() && ct_new.on) {   /* a new clip: Generate only, until the result is applied */
+        CL_ADDG(CLA_TAB_TOOL, 0, LRX_GENERATE, 1, "Generate");
+    } else {
+        CL_ADD(CLA_TAB_MAIN, cl_tab == CL_NOTES || cl_tab == CL_AUDIO, cl_midi ? "Notes" : "Audio");
+        if (cl_midi) {
+            CL_ADDG(CLA_TAB_TOOL, 0, LRX_TRANSFORM, cl_tool_tab() && ct_point == LRX_TRANSFORM, "Transform");
+            CL_ADDG(CLA_TAB_TOOL, 0, LRX_GENERATE, cl_tool_tab() && ct_point == LRX_GENERATE, "Generate");
+        }
+        CL_ADD(CLA_TAB_PROPS, cl_tab == CL_PROPS, "Clip");
+    }
+    if (cl_tool_tab()) {   /* a tool: back to the list, Re-roll, Apply, Cancel */
+        const struct xh_tool *t = xs_t();
+        if (t && !ct_list) {
+            CL_ADD(CLA_TOOLS, 0, "Tools");
+            if (t->t->flags & LRX_T_RANDOM) CL_ADD(CLA_REROLL, 0, "Re-roll");
+        }
+        if (xs.open && xs.begun) { CL_ADD(CLA_APPLY, 0, "Apply"); CL_ADD(CLA_CANCEL, 0, "Cancel"); }
+    }
+    if (cl_midi && (cl_tab == CL_NOTES || cl_tab == CL_AUDIO)) {
         /* what the wheel and a finger do to the notes: one group, the mode lit (- goes back to Select) */
         static const char *const mn[] = {"Select", "Move", "Length", "Velocity", "Draw"};
         static const int mv[] = {PRM_SELECT, PRM_MOVE, PRM_LENGTH, PRM_VEL, PRM_DRAW};
@@ -204,11 +274,26 @@ static int cl_actions(struct uiact *a, int max) {
 #undef CL_ADDG
     return n;
 }
+static void cl_set_tab(int tab) {   /* tab: CL_* or 100 + a tool point */
+    if (tab >= 100) { cl_tab = CL_TOOL; ct_enter_tab(tab - 100); }
+    else { cl_tab = tab; ct_point = 0; }
+    ui_dirty_view(&vw_clip); model_dirty = 1;
+}
+static void cl_tab_to(int tab) {   /* leaving a tool's tab with its result in Live: Apply / Discard first */
+    int now = cl_tab == CL_TOOL ? 100 + ct_point : cl_tab;
+    if (tab == now) { if (tab >= 100 && ct_list && xs.open && xs.tool >= 0) { ct_list = 0; ct_dirty = 1; } return; }
+    if (cl_tab == CL_TOOL && xs.open) { xs_leave(cl_set_tab, tab); return; }
+    cl_set_tab(tab);
+}
 static void cl_action(int id, int arg) {
-    (void)arg;
     switch (id) {
-    case CLA_TAB_MAIN: cl_tab = cl_midi ? CL_NOTES : CL_AUDIO; break;
-    case CLA_TAB_PROPS: cl_tab = CL_PROPS; break;
+    case CLA_TAB_MAIN: cl_tab_to(cl_midi ? CL_NOTES : CL_AUDIO); break;
+    case CLA_TAB_PROPS: cl_tab_to(CL_PROPS); break;
+    case CLA_TAB_TOOL: cl_tab_to(100 + arg); break;
+    case CLA_TOOLS: ct_list = 1; ct_sel = xs.tool; ct_dirty = 1; break;
+    case CLA_REROLL: xs_reroll(); break;
+    case CLA_APPLY: xs_end(1); break;
+    case CLA_CANCEL: xs_end(0); break;
     case CLA_QUANTIZE: k_quantize(); break;   /* = TC (ui.c) */
     case CLA_FOLD: pr_fold = !pr_fold; pr_build_rows(); break;
     case CLA_KEY: key_view_set(!pr_key_on()); break;   /* a view (linked: the pads' In Key too); Live's Scale Mode is the Tempo / Notes pages' */
@@ -219,6 +304,7 @@ static void cl_action(int id, int arg) {
 }
 /* Q-Links: Notes = position, pitch, length, velocity of the selection; Clip = loop start, loop length, start, end */
 static void cl_qlinks(struct uiql *q) {
+    if (cl_tool_tab()) { ct_qlinks(q); return; }
     static const char *nl[4] = {"Position", "Pitch", "Length", "Velocity"}, *cl[4] = {"Loop start", "Loop length", "Start", "End"};
     if (cl_tab == CL_PROPS) {
         struct m_clip *c = cl_clip();
@@ -246,6 +332,7 @@ static void cl_qlinks(struct uiql *q) {
     }
 }
 static void cl_qturn(int q, int d, int fine) {
+    if (cl_tool_tab()) { ct_qturn(q, d, fine); return; }
     if (cl_tab == CL_PROPS) {
         struct m_clip *c = cl_clip();
         if (!c) return;
@@ -269,8 +356,12 @@ static void cl_qturn(int q, int d, int fine) {
     }
     if (cl_midi && pr_is_open()) pr_edit(q, d, fine);
 }
-static void cl_add(void) { if (cl_midi && pr_is_open()) pr_add_note(0); else if (!cl_midi) cv_add_marker(); }
-static void cl_copy(void) { if (cl_midi && pr_is_open()) pr_duplicate(); }
+static void cl_qtouch(int q, int on) { if (cl_tool_tab()) ct_qtouch(q, on); }
+static int cl_qreset(int q) { return cl_tool_tab() ? ct_qreset(q) : 0; }
+static void cl_bank(int d) { if (cl_tool_tab()) ct_bank_step(d); }
+static void cl_bank_text(char *b, size_t n) { if (cl_tool_tab()) ct_bank_text(b, n); else b[0] = 0; }
+static void cl_add(void) { if (cl_tool_tab()) return; if (cl_midi && pr_is_open()) pr_add_note(0); else if (!cl_midi) cv_add_marker(); }
+static void cl_copy(void) { if (!cl_tool_tab() && cl_midi && pr_is_open()) pr_duplicate(); }
 /* Erase / Shift + Copy: the selected notes, after the confirm sheet (Settings > Confirm deleting); a warp marker at once */
 static void cl_notes_gone(int key) {
     int n = 0; for (int i = 0; i < pr.n; i++) n += pr.nt[i].sel;
@@ -279,8 +370,8 @@ static void cl_notes_gone(int key) {
     char q[160]; snprintf(q, sizeof q, "Delete %d note%s of %.60s?", n, n == 1 ? "" : "s", c && c->name[0] ? c->name : "the clip");
     ui_confirm(q, key, pr_erase);
 }
-static void cl_erase(void) { if (cl_midi && pr_is_open()) cl_notes_gone(UIC_ERASE); else if (!cl_midi) cv_erase(); }
-static void cl_del(void) { if (cl_midi && pr_is_open()) cl_notes_gone(UIC_DELETE); else if (!cl_midi) cv_erase(); }
+static void cl_erase(void) { if (cl_tool_tab()) return; if (cl_midi && pr_is_open()) cl_notes_gone(UIC_ERASE); else if (!cl_midi) cv_erase(); }
+static void cl_del(void) { if (cl_tool_tab()) return; if (cl_midi && pr_is_open()) cl_notes_gone(UIC_DELETE); else if (!cl_midi) cv_erase(); }
 
 /* Session's double tap (view_session.c): open the slot's clip here */
 #define HAVE_CLIP_SESSION 1
@@ -348,14 +439,34 @@ static const char *const cl_help_props[] = {
     "Notes, Audio", "back to the notes or the waveform",
     "-", "back",
     NULL};
+static const char *const cl_help_tool[] = {
+    "=Clip: Transform, Generate", "",
+    "#The list", "",
+    "Wheel, tap", "a tool: a press or a tap opens it, and its result is in Live at once",
+    "#A tool", "",
+    "Q-Links", "its parameters, by the bank framed in gold (Shift: fine); a touch on a button's Q-Link presses it",
+    "Q-Link key", "the next bank (Shift: the previous one); Shift + wheel too",
+    "Drag a cell", "up / down: turn it; a tap steps a list, switches a toggle, presses a button",
+    "Wheel", "the next / previous tool: its result replaces the last one",
+    "Wheel press", "Apply: the result stays, as one undo step (\"Transform: Strum\")",
+    "-", "Cancel: the clip as it was (a new clip is deleted)",
+    "Undo", "Cancel",
+    "Erase + Q-Link", "the parameter's default",
+    "Re-roll", "a new roll of the dice (tools that use chance)",
+    "Tools", "the list again; another tool replaces the result",
+    "Leaving", "another view, track or tab, Exit or Power off: Apply / Discard, or what Settings > Leaving unapplied tools says",
+    "Piano roll", "the result as Live has it; drag scrolls, pinch zooms",
+    NULL};
 static const char *const *cl_help_now(void) {
+    if (cl_tool_tab()) return cl_help_tool;
     return cl_tab == CL_PROPS ? cl_help_props : cl_midi ? cl_help_notes : cl_help_audio;
 }
 static const struct viewdef vw_clip = {
     .help = cl_help_notes, .help_now = cl_help_now,
     .name = "Clip", .key = "Sample Edit", .pane = UI_LOWER,
     .draw = cl_draw, .legacy_touch = 1, .wheel = cl_wheel, .press = cl_press,
-    .actions = cl_actions, .action = cl_action, .qlinks = cl_qlinks, .qturn = cl_qturn,
+    .actions = cl_actions, .action = cl_action, .qlinks = cl_qlinks, .qturn = cl_qturn, .qtouch = cl_qtouch,
+    .qreset = cl_qreset, .bank = cl_bank, .bank_text = cl_bank_text,
     .enter = cl_enter, .leave = cl_leave, .tick = cl_tick, .back = cl_back,
     .add = cl_add, .copy = cl_copy, .erase = cl_erase, .del = cl_del, .context = cl_context,
     .ph_rect = cl_ph_rect, .damage = cl_damage,

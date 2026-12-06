@@ -168,7 +168,16 @@ static int sg_back(void) {
  * parameter: < Param / Param > (the track's previous / next automated one, pinned) and Pin (the lane keeps its
  * parameter; off: it follows the one touched last) */
 enum { SG_SPLIT, SG_LOOP_CLIP, SG_BACK_ARR, SG_MODE, SG_OPEN, SG_FOLD, SG_SUB, SG_LOOPING, SG_AUTO_EXIT,
-       SG_AUTO_STEP, SG_AUTO_PIN };
+       SG_AUTO_STEP, SG_AUTO_PIN, SG_TOOL };   /* SG_TOOL: Transform / Generate (arg: the point) */
+static void cl_tool_open(int point);   /* view_clip.c */
+static void cl_tool_open_new(int target, int track, double start, double length);
+static int sg_tool_clip(void) {   /* a MIDI clip selected on the selected track: Transform / Generate open on it */
+    struct m_clip *c = ta_selected_clip();
+    return c && c->track == tp.sel && c->midi;
+}
+static int sg_tool_range(void) {   /* a time selection on a track: Generate makes a clip there */
+    return !sg_track_level() && ov_tsel_on && tp.sel >= 0 && tp.sel < song.nt && song.t[tp.sel].kind == 't';
+}
 static int sg_actions(struct uiact *a, int max) {
     int n = 0;
 #define SG_ADD(i, g, on_, lbl) do { if (n < max) { a[n].id = i; a[n].arg = g; a[n].on = on_; snprintf(a[n].label, sizeof a[n].label, "%s", lbl); n++; } } while (0)
@@ -188,9 +197,12 @@ static int sg_actions(struct uiact *a, int max) {
             if (c) SG_ADD(SG_LOOPING, 0, c->looping, "Looping");
         }
         if (ta_selected_clip()) SG_ADD(SG_OPEN, 0, 0, "Open");
+        if (sg_tool_clip()) { SG_ADD(SG_TOOL, LRX_TRANSFORM, 0, "Transform"); SG_ADD(SG_TOOL, LRX_GENERATE, 0, "Generate"); }
     } else {
         SG_ADD(SG_OPEN, 0, 0, "Open Track");
         if (sg_group_sel()) SG_ADD(SG_FOLD, 0, song.t[tp.sel].fold, "Fold");   /* the group's tracks hidden / shown */
+        if (sg_tool_range()) SG_ADD(SG_TOOL, LRX_GENERATE, 0, "Generate");   /* into a new clip on the selection */
+        else if (sg_tool_clip()) { SG_ADD(SG_TOOL, LRX_TRANSFORM, 0, "Transform"); SG_ADD(SG_TOOL, LRX_GENERATE, 0, "Generate"); }
     }
     SG_ADD(SG_SPLIT, 0, 0, "Split");
     SG_ADD(SG_LOOP_CLIP, 0, 0, "Loop = Clip");
@@ -213,6 +225,10 @@ static void sg_action(int id, int arg) {
     case SG_AUTO_EXIT: if (am_mode) k_automation(); break;
     case SG_AUTO_STEP: if (!am_step(tp.sel, arg)) ui_flash("No other automated parameter on this track"); break;
     case SG_AUTO_PIN: am_pin_toggle(tp.sel); break;
+    case SG_TOOL:
+        if (arg == LRX_GENERATE && sg_tool_range()) cl_tool_open_new(LRX_NEW_RANGE, tp.sel, ov_tsel_a, ov_tsel_b - ov_tsel_a);
+        else if (sg_tool_clip()) cl_tool_open(arg);
+        break;
     }
     model_dirty = 1;
 }

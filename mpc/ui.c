@@ -85,7 +85,9 @@ static int ui_shift_now(void) { return ui_shift(); }
 /* the view that gets the input: Live's dialog sheet over everything (dialog.c), else an overlay, else the focused pane */
 static int ui_cf_open(void);             /* the confirm sheet (Erase, Delete) */
 static const struct viewdef vw_confirm;
-static const struct viewdef *ui_sheet(void) { return dlg_open() ? &vw_dialog : ui_cf_open() ? &vw_confirm : addl_open() ? &vw_addlist : NULL; }
+static const struct viewdef *ui_sheet(void) {
+    return dlg_open() ? &vw_dialog : ui_cf_open() ? &vw_confirm : xs_sheet_open() ? &vw_xsleave : addl_open() ? &vw_addlist : NULL;
+}
 static const struct viewdef *ui_fview(void) { return ui_sheet() ? ui_sheet() : ui.overlay ? ui.overlay : ui.view[ui.focus]; }
 static int ui_nviews(void) { return UI_NVIEWS; }
 static const struct viewdef *ui_view_at(int i) { return ui_view_list[i < 0 ? 0 : i >= UI_NVIEWS ? UI_NVIEWS - 1 : i]; }
@@ -434,7 +436,10 @@ static void k_prev_cue(void) {
     else if (!ui_cue_beyond(-1)) ui_flash(song.nq ? "No locator before the playhead" : "No locators");
     else live_cmd("prev_cue");
 }
-static void k_undo(void) { live_cmd("undo"); }   /* the script names what it undid (UN line) */
+static void k_undo(void) {   /* the script names what it undid (UN line); a tool's result not applied: Cancel */
+    if (xs_dirty_live()) { xs_end(0); return; }
+    live_cmd("undo");
+}
 static void k_redo(void) { live_cmd("redo"); }
 static void k_back(void) { ui_back(); }
 static int sg_tsel_loop(void);
@@ -1693,7 +1698,7 @@ static void ui_touch_down(int s) {
 static int ui_finger_view_up(int s) {
     const struct viewdef *v = uit[s].v;
     if (!v) return 0;
-    if (v == &vw_dialog || v == &vw_addlist) return ui_sheet() == v;
+    if (v == &vw_dialog || v == &vw_addlist || v == &vw_xsleave) return ui_sheet() == v;
     if (v->pane == UI_OVERLAY) return !ui_sheet() && ui.overlay == v;
     return 1;
 }
@@ -2057,6 +2062,7 @@ static void cx_line(char *l) {   /* CX <command> <stale | gone | failed | sample
 
 static void ui_init(void) {
     settings_load();
+    { static int loaded; if (!loaded) { loaded = 1; xh_load_all(); } }   /* the extensions (ext_host.c) */
     pads_shown_ok = 0;
     ui_leds(1);
     model_dirty = 1;
@@ -2066,6 +2072,7 @@ static void ui_init(void) {
 /* a known start (test hook 'R', the test host's reset): nothing held, no popup, help, legend, overlay or ring; Song in
  * the lower pane (its overview) with the focus, Devices above, Compact, no history */
 static void ui_reset(void) {
+    xs_reset(); xsl.open = 0; ct_new.on = 0; ct_point = 0; ct_list = 1;   /* no tool's session */
     for (int i = 0; i < UI_NKEYS; i++) {   /* keys with a held meaning let go */
         if (!ui_key_down[i]) continue;
         if (ui_keys[i].fn == k_mute) pads_track_hold(0);

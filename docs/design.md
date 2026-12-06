@@ -151,6 +151,8 @@ on top with the locators and the loop brace.
 - **Q-Links**: *Navigation* (Position, Zoom, Lane height, Tracks) and *Track* (Volume, Pan, Send A, Send B of the
   selected track).
 - **Action row**: Open Track, Fold, Split (at the playhead), Loop = Clip, and Back to Arrangement while Session clips play over the arrangement.
+  With a MIDI clip selected, **Transform** and **Generate** open the Clip view's tab of that name on it; with a time
+  selection, **Generate** makes a new clip there on the selected track (section 19).
 
 ### 6.2 Track level
 One track large with its clips, its neighbours as thin strips. Two modes in the action row:
@@ -182,6 +184,12 @@ One track large with its clips, its neighbours as thin strips. Two modes in the 
   it is; Erase deletes it.
 - **Clip tab**: Loop start, Loop length, Start, End on the Q-Links (by the beat; Shift: 1/16), and the clip's loop
   switch.
+- **Transform and Generate tabs** (MIDI clips, between Notes and Clip): the tools of the extensions (section 19). The
+  tab lists the tools; a press or a tap picks one and its result is in Live at once. The pane is then the tool's panel
+  (its parameters as cells, the Q-Link bank framed in gold) above the piano roll, which only scrolls and zooms there.
+  Q-Links: the parameters (Q-Link key: the next bank); the wheel: the next / previous tool; wheel press: **Apply**
+  (one undo step, "Transform: Strum"); -: **Cancel** (the clip as it was; Undo does the same); Re-roll for tools
+  that use chance.
 
 ### 6.4 Session (Shift + Main)
 The clip grid: tracks across, scenes down, the scene column on the right, stop buttons and Stop All.
@@ -196,7 +204,8 @@ The clip grid: tracks across, scenes down, the scene column on the right, stop b
   part of the grid the MPC shows.
 - **Q-Links**: a clip's Launch Mode, Quantization, Legato, Velocity; a scene's Tempo, Beats, Beat Unit, Colour.
 - **Action row**: Record, Length (4 bars, 8, 16, free, 1, 2), Rename, Colour, Duplicate / Insert / Capture (scenes),
-  Stop All, Launch Pads.
+  Stop All, Launch Pads; on a MIDI track **Transform** (a clip) and **Generate** (a clip, or an empty slot: a new clip
+  of the Length, made by the tool's first result).
 
 ### 6.5 Devices (Program Edit)
 The device page of the selected track, laid out as Push's: the chain's devices on top, the parameters in 8 columns,
@@ -266,7 +275,7 @@ Every view as a tile (its key under the name), Help, **Exit Live Remote** (back 
 - **Audio from Live**: on / off, Channel (which of Live's audio channels), Buffer (Auto, or 40-300 ms), Output (the MPC's
   outputs or paired headphones), State.
 - **Bluetooth**: Devices (the Bluetooth page), Headphones Volume.
-- **Editing**: Confirm deleting.
+- **Editing**: Confirm deleting; Leaving unapplied tools (Ask, Apply, Discard: section 19).
 - **About**: the build.
 The rows with gold numbers are on the Q-Links (three banks); Erase + a Q-Link sets a row to its default.
 
@@ -426,3 +435,22 @@ insert marker or position past the song's end ("Not done: past the song's end").
   power saving), started together by `lrmpc.sh`, which stops the MPC app first and starts it again afterwards.
 - Protocol: `common/lr_proto.h` and the header of `live/LiveRemote/__init__.py`. Front panel codes:
   `mpc/mapping/panel_map.md`.
+
+## 19. Extensions
+Tools that compute notes run on the MPC as extensions: the built-in MIDI Tools (Live 12's transformations and
+generators, as Live's manual describes them) and shared objects in `/data/liveremote/ext/`. The interface, its
+extension points and how to build one: [extensions.md](extensions.md).
+- **Where**: the Clip view's Transform and Generate tabs; the Session's Transform / Generate (a clip) and Generate (an
+  empty slot); the Song's Transform / Generate (a selected clip) and Generate (a time selection on a track).
+- **Immediate**: the clip as it was is kept; every change of a parameter, Re-roll, a button or another tool writes the
+  new result into Live at once (at most ten times a second while a Q-Link turns), so it is heard while it is shaped.
+- **Apply** keeps it as one undo step in Live, named after the tool ("Transform: Strum", "Generate: Rhythm"); the
+  script holds the session's writes in one open step of Live's history. **Cancel** (-, the action row, Undo) undoes
+  that one step: the clip's notes come back exactly, a new clip is deleted.
+- **Leaving otherwise** (another view, track or tab, Exit, Power off, or an edit that would make another undo step,
+  which waits in the script meanwhile) asks **Apply / Discard** on a sheet, or does what Settings > Leaving unapplied
+  tools says; the sheet's "Don't ask again" makes its answer that setting. Live is never left half done: lrmpc ending
+  without a word applies the setting (Ask: Discard), and the script ends a session whose MPC went silent the same way.
+  A change made in Live's own window while a tool is open can split its step (Live commits its own steps).
+- **State**: an extension may keep state for every Set or for the open Set only; it is kept on the MPC by the Set's
+  file and never written into the Set.

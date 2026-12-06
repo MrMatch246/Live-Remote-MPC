@@ -927,7 +927,7 @@ static void ss_leave(void) { sv.shown = 0; sv.carry.on = 0; sv.editor = SSE_NONE
 
 /* the action row */
 enum { SSA_GRID, SSA_CLIP, SSA_RECORD, SSA_LENGTH, SSA_STOPALL, SSA_PADS, SSA_DUP, SSA_INSERT, SSA_CAPTURE, SSA_RENAME,
-       SSA_COLOUR, SSA_DONE, SSA_CANCEL };
+       SSA_COLOUR, SSA_DONE, SSA_CANCEL, SSA_TOOL };   /* SSA_TOOL: Transform / Generate (arg: the point) */
 static int ss_actions(struct uiact *a, int max) {
     int n = 0;
 #define SSA(i, on_, ...) do { if (n < max) { a[n].id = i; a[n].arg = 0; a[n].on = on_; snprintf(a[n].label, sizeof a[n].label, __VA_ARGS__); n++; } } while (0)
@@ -947,6 +947,9 @@ static int ss_actions(struct uiact *a, int max) {
         if (ss_lengths[sv.len_i]) SSA(SSA_LENGTH, 0, "Length %d bar%s", ss_lengths[sv.len_i], ss_lengths[sv.len_i] > 1 ? "s" : "");
         else SSA(SSA_LENGTH, 0, "Length free");
         if (ss_sel_has_clip()) { SSA(SSA_RENAME, 0, "Rename"); SSA(SSA_COLOUR, 0, "Colour"); }
+        int midi = (ss_sel_track_flags() & SS_MIDI) && !(ss_sel_track_flags() & SS_GROUP);
+        if (midi && ss_sel_has_clip()) { SSA(SSA_TOOL, 0, "Transform"); a[n - 1].arg = LRX_TRANSFORM; }
+        if (midi) { SSA(SSA_TOOL, 0, "Generate"); a[n - 1].arg = LRX_GENERATE; }   /* an empty slot: into a new clip */
     }
     SSA(SSA_STOPALL, ss.flags & 1, "Stop All");
     SSA(SSA_PADS, pads_launch_latched, "Launch Pads");
@@ -954,7 +957,6 @@ static int ss_actions(struct uiact *a, int max) {
     return n;
 }
 static void ss_action(int id, int arg) {
-    (void)arg;
     switch (id) {
     case SSA_GRID: sv.tab = SS_GRID; break;
     case SSA_CLIP: sv.tab = SS_CLIP; sv.bank = SSB_CLIP; break;
@@ -974,6 +976,11 @@ static void ss_action(int id, int arg) {
     case SSA_COLOUR: ss_editor_open(SSE_COLOUR); break;
     case SSA_DONE: ss_editor_commit(); break;
     case SSA_CANCEL: sv.editor = SSE_NONE; break;
+    case SSA_TOOL:   /* the Clip view's Transform / Generate tab on the slot's clip, or Generate into a new clip */
+        if (ss.sel < 0 || tp.sel < 0) break;
+        if (ss_sel_has_clip()) { ct_open_point = arg; open_clip_session(tp.sel, ss.sel); }
+        else if (arg == LRX_GENERATE) cl_tool_open_new(LRX_NEW_SLOT, tp.sel, ss.sel, ss_beats(ss_lengths[sv.len_i] ? ss_lengths[sv.len_i] : 4));
+        break;
     }
     model_dirty = 1;
 }

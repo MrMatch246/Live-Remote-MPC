@@ -544,6 +544,11 @@ static void pr_duplicate(void);
 static int pr_long_press_take(void);
 static int pr_long_press_ok(int s);
 static int cl_notes_shown(void);
+static int cl_tool_tab(void);                       /* view_clip.c: a Transform / Generate tab */
+static int ct_touch_down(int x, int y);             /* cliptool.c */
+static void ct_touch_move(int x, int y);
+static void ct_touch_up(int x, int y);
+static int pr_view_only;                            /* pianoroll.c: a finger scrolls and zooms, never edits */
 static void pr_edit_mode(int vel);
 static const char *pr_note_title(void);
 static void pr_cancel_touch(void);
@@ -579,7 +584,7 @@ static int udp_bind(int port) { return udp_bind_on(INADDR_ANY, port); }
 #define SLOTS 10
 /* the legacy touch path's kinds (legacy_touch_down): the arrangement (T_VIEW), the piano roll (T_PR), an audio clip's
  * warp markers (T_CV), the long-press popup's entries (T_MITEM) and the finger that opened it (T_CTXDRAG) */
-enum { T_NONE, T_VIEW, T_MITEM, T_PR, T_CV, T_CTXDRAG };
+enum { T_NONE, T_VIEW, T_MITEM, T_PR, T_CV, T_CTXDRAG, T_XT };   /* T_XT: a tool's panel (cliptool.c) */
 static struct { int id, x, y, kind, arg, down, x0, y0, lastx, lasty; double t0; } slot[SLOTS];
 #include "menus.c"
 /* ---- audio from Live (Link Audio): lrlink plays it, lrmpc keeps it set up (Settings) ---- */
@@ -791,9 +796,13 @@ static void io_line_same(char *l) {
 #include "meters.c"
 #include "view_mixer.c"
 #include "view_io.c"
+#include "dialog.c"
+#define LRX_BUILTIN 1
+#include "../extensions/miditools/miditools.c"   /* the built-in tools, through the extension interface */
+#include "ext_host.c"
+#include "cliptool.c"
 #include "view_song.c"
 #include "view_clip.c"
-#include "dialog.c"
 #include "view_tempo.c"
 #include "view_notes.c"
 #include "view_user.c"
@@ -840,6 +849,9 @@ static void legacy_touch_down(int s) {
     slot[s].kind = T_NONE;
     if (menu_touch_down(s, x, y)) return;                     /* the open popup */
     slot[s].x0 = x; slot[s].y0 = y;
+    if (ui.view[UI_LOWER] == &vw_clip && cl_tool_tab() && ct_touch_down(x, y)) { slot[s].kind = T_XT; return; }   /* a
+                                                         tool's panel or list (cliptool.c) */
+    pr_view_only = ui.view[UI_LOWER] == &vw_clip && cl_tool_tab();   /* under a tool's panel: scroll and zoom only */
     if (ui.view[UI_LOWER] == &vw_clip && cl_notes_shown() && pr_touch_down(s, x, y)) return;   /* the piano roll, only while
                                                          its tab shows it (not the Clip tab; not suspended under a peek) */
     if (ui.view[UI_LOWER] == &vw_clip) {   /* the Clip view's audio: its warp markers */
@@ -863,6 +875,7 @@ static void touch_move(int s) {
     if (uit[s].kind != UIT_LOWER) { ui_touch_move(s); return; }
     if (slot[s].kind == T_CTXDRAG) return;   /* the finger that opened a popup does nothing more: entries are tapped */
     if (slot[s].kind == T_CV) { cv_touch(slot[s].x, slot[s].y, 1); return; }
+    if (slot[s].kind == T_XT) { ct_touch_move(slot[s].x, slot[s].y); ui_dirty_view(&vw_clip); return; }
     if (slot[s].kind == T_PR) {
         int other = -1;
         for (int k = 0; k < SLOTS; k++) if (k != s && slot[k].kind == T_PR && slot[k].id >= 0) other = k;
@@ -908,6 +921,7 @@ static void touch_up(int s) {
     case T_MITEM: menu_touch_up(s); break;
     case T_PR: pr_touch_up(s); break;
     case T_CV: cv_touch(slot[s].x, slot[s].y, 2); break;
+    case T_XT: ct_touch_up(slot[s].x, slot[s].y); ui_dirty_view(&vw_clip); break;
     case T_VIEW:
         if (abs(slot[s].x - slot[s].x0) < 14 && abs(slot[s].y - slot[s].y0) < 14 && now_s() - slot[s].t0 < 0.5)
             main_tap(slot[s].x, slot[s].y);
@@ -952,6 +966,7 @@ static void touch_read(void) {
  * the MPC app back instead of leaving a frozen screen */
 int main(int argc, char **argv);
 static pthread_t lr_main_thread;
+static void xh_hang_guard(void);   /* ext_host.c */
 static volatile unsigned long lr_hang_pc, lr_hang_lr;
 static void on_hang_probe(int sig, siginfo_t *si, void *uc) {   /* runs on the stuck main thread: where is it? */
     (void)sig; (void)si;
@@ -987,6 +1002,7 @@ static void *watchdog(void *arg) {
             if (f != stderr) fclose(f);
         }
         fprintf(stderr, "watchdog: hang in %s\n", (const char *)lr_stage);
+        xh_hang_guard();   /* in an extension's code: it is not loaded again (ext_host.c) */
         _exit(3);
     }
     return NULL;
@@ -1392,7 +1408,7 @@ static int lr_frame(void) {   /* one turn of the main loop; 1: leave */
     if (structure_new) { ov_build(); structure_new = 0; }
     lr_stage = "ticks";
     if (toast_msg[0] && t - toast_t >= 1.5) { toast_msg[0] = 0; model_dirty = 1; }
-    es_tick(t); menu_tick(t); pr_tick(t);
+    es_tick(t); menu_tick(t); pr_tick(t); xs_tick(t);
     lr_stage = "long press";
     for (int k = 0; k < SLOTS; k++)   /* long press on the arrangement: the context popup at the finger */
         if (slot[k].kind == T_VIEW && slot[k].id >= 0 && !ta_grab && t - slot[k].t0 > 0.45 &&
@@ -1448,6 +1464,8 @@ static int lr_frame(void) {   /* one turn of the main loop; 1: leave */
 }
 
 static void lr_shutdown(void) {   /* let go of everything we hold before leaving, then blank the screen */
+    xs_shutdown();     /* a tool's result in Live: kept or discarded, never left half done */
+    xh_unload_all();
     for (int s = 0; s < SLOTS; s++) if (slot[s].down) touch_up(s);
     ui_release_all();
     panel_release();

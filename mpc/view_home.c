@@ -69,7 +69,10 @@ static void home_leave(int how) {   /* Exit or Power off confirmed: Live lets go
     home_quit = how;
 #endif
 }
-static void home_confirmed(void) { home_leave(home.confirm == HOME_POWER ? HOME_QUIT_POWEROFF : HOME_QUIT_EXIT); }
+static void home_confirmed(void) {   /* a tool's result not applied: Apply / Discard first (ext_host.c), then leave */
+    int how = home.confirm == HOME_POWER ? HOME_QUIT_POWEROFF : HOME_QUIT_EXIT;
+    xs_leave(home_leave, how);
+}
 static void home_cancel(void) {   /* the sheet closes; opened by the Power key, Home closes with it (back where it was) */
     int by_key = home.by_key;
     home.confirm = 0; home.by_key = 0;

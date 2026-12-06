@@ -14,7 +14,9 @@
 static int pr_vy0, pr_vy1 = SH;
 static int pr_vel_h(void) { return pr_vy1 - pr_vy0 > 330 ? 84 : 52; }   /* the velocity lane, narrower in a short pane */
 struct pr_note { int id, pitch, vel, sel, mute; double start, dur; int o_pitch, o_vel; double o_start, o_dur;
-                 int d_pitch, d_vel; double d_start, d_dur; };   /* o_: as in Live, d_: where a drag started */
+                 int d_pitch, d_vel; double d_start, d_dur;      /* o_: as in Live, d_: where a drag started */
+                 int props; float prob, vdev, rvel; };          /* Live's Chance, Velocity Range, release velocity
+                                                                   (props: Live reported them; else 1, 0, 64) */
 static struct {
     int open, track, track_id, loaded; double clip_start, loop_start, loop_end, start_marker, length; int looping;
     int n; struct pr_note nt[PR_MAX];
@@ -28,6 +30,7 @@ static int pr_nexp;
 static void pr_confirm(void);
 static void pr_overlay(void);
 static void pr_changed(void);   /* what the piano roll shows changed: its damage is drawn (view_clip.c) */
+static int xs_owns_pr(void);    /* cliptool.c: a tool's session shows its result here */
 enum { PRM_SELECT, PRM_DRAW, PRM_MOVE, PRM_LENGTH, PRM_VEL, PRM_COUNT };
 static int pr_mode = PRM_SELECT;
 static double pr_start, pr_len = 16;    /* visible time, clip beats */
@@ -120,14 +123,26 @@ static void pr_line(char *l) {
         pr_stage.clip_start = fin(pr_stage.clip_start); pr_stage.loop_start = fin(pr_stage.loop_start); pr_stage.loop_end = fin(pr_stage.loop_end);
         pr_stage.start_marker = fin(pr_stage.start_marker); pr_stage.length = fin(pr_stage.length); pr_stage.looping = !!pr_stage.looping;
     } else if (l[2] == 'N') {
-        char *q = l + 4; int g, id, p, v, m; double st, du;
+        char *q = l + 4; int g, g2, id, p, v, m; double st, du; float pb, vd, rv;
         while (pr_stage.n < PR_MAX && sscanf(q, "%d:%d:%lf:%lf:%d:%d%n", &id, &p, &st, &du, &v, &m, &g) == 6) {
             st = fin(st); du = fin(du); v = bnd(v, 1, 127);
-            if (p >= 0 && p <= 127) pr_stage.nt[pr_stage.n++] = (struct pr_note){id, p, v, 0, m, st, du, p, v, st, du};
-            q += g; while (*q == ' ') q++;
+            q += g;
+            int props = sscanf(q, ":%f:%f:%f%n", &pb, &vd, &rv, &g2) == 3;   /* Chance, Velocity Range, release */
+            if (props) q += g2;
+            if (p >= 0 && p <= 127) {
+                struct pr_note *n = &pr_stage.nt[pr_stage.n++];
+                *n = (struct pr_note){id, p, v, 0, m, st, du, p, v, st, du};
+                n->props = props;
+                n->prob = props && isfinite(pb) ? (pb < 0 ? 0 : pb > 1 ? 1 : pb) : 1;
+                n->vdev = props && isfinite(vd) ? (vd < -127 ? -127 : vd > 127 ? 127 : vd) : 0;
+                n->rvel = props && isfinite(rv) ? (rv < 0 ? 0 : rv > 127 ? 127 : rv) : 64;
+            }
+            while (*q && *q != ' ') q++;   /* fields this version does not know */
+            while (*q == ' ') q++;
         }
     } else if (l[2] == 'E') {
         if (!pr.open || pr_pending()) return;   /* local edits win until they are sent */
+        if (xs_owns_pr()) return;               /* a tool's result is shown as it was computed (cliptool.c) */
         /* only the clip the MPC opened: a block in flight for the clip open before (or another track's) is not it */
         int mine = pr.track_id >= 0 && pr_stage.track_id >= 0 ? pr_stage.track_id == pr.track_id : pr_stage.track == pr.track;
         if (!mine || fabs(pr_stage.clip_start - pr.clip_start) > 1e-3) return;
@@ -140,7 +155,8 @@ static void pr_line(char *l) {
                    pr.length == pr_stage.length && pr.looping == pr_stage.looping;
         for (int i = 0; same && i < pr.n; i++) {
             const struct pr_note *a = &pr.nt[i], *b = &pr_stage.nt[i];
-            same = a->id == b->id && a->pitch == b->pitch && a->vel == b->vel && a->mute == b->mute && a->start == b->start && a->dur == b->dur;
+            same = a->id == b->id && a->pitch == b->pitch && a->vel == b->vel && a->mute == b->mute && a->start == b->start && a->dur == b->dur &&
+                   a->prob == b->prob && a->vdev == b->vdev && a->rvel == b->rvel;
         }
         if (same) return;
         int was_cur_id = pr_cur >= 0 && pr_cur < pr.n ? pr.nt[pr_cur].id : -1;
@@ -219,6 +235,7 @@ static void pr_overlay(void) {   /* what is still on its way to Live is shown as
     }
 }
 static int pr_note_pending(const struct pr_note *n) {
+    if (n->id == -3) return 0;   /* a tool's result (cliptool.c): drawn as notes, Live has them at once */
     if (n->id < 0) return 1;
     for (int i = 0; i < pr_nexp; i++) if (pr_exp[i].kind == PRX_MOD && pr_exp[i].id == n->id) return 1;
     return 0;
@@ -653,6 +670,7 @@ static int pr_touch_down(int s, int x, int y) {
     if (!pr.open || y < pr_vy0) return 0;
     slot[s].kind = T_PR; slot[s].x0 = slot[s].lastx = x; slot[s].y0 = slot[s].lasty = y; slot[s].t0 = now_s();
     pr_grab = PRG_NONE; pr_grab_moved = 0; pr_drag_lastx = x; pr_drag_lasty = y; pr_press_note = -1;
+    if (pr_view_only) return 1;   /* a drag scrolls (pr_touch_move), two fingers zoom */
     if (y < pr_area_y0() || y >= pr_area_y1() || x < PR_KEYS) return 1;
     int i = pr_note_at(x, y);
     pr_press_note = i;
@@ -689,6 +707,7 @@ static void pr_pan(int dx, int dy) {   /* two fingers moving together */
 }
 static void pr_touch_move(int s) {
     int x = slot[s].x, y = slot[s].y, dx = x - slot[s].x0, dy = y - slot[s].y0;
+    if (pr_view_only) { pr_pan(x - slot[s].lastx, y - slot[s].lasty); slot[s].lastx = x; slot[s].lasty = y; return; }
     if (!pr_grab_moved && (abs(dx) > 8 || abs(dy) > 8)) { pr_grab_moved = 1; pr_press_note = -1; }
     if (pr_band) { pr_band_x1 = x; pr_band_y1 = y; pr_band_apply(ui_shift_now()); return; }
     if (!pr_grab || !pr_grab_moved || pr_grab_note < 0 || pr_grab_note >= pr.n) return;
@@ -741,6 +760,7 @@ static const char *pr_note_title(void) {   /* "C3" or "4 notes" */
 }
 static void pr_touch_up(int s) {
     pr_press_note = -1;
+    if (pr_view_only) return;
     int x = slot[s].x, y = slot[s].y, tap = !pr_grab_moved;
     if (pr_band) {
         pr_band = 0; pr_changed();

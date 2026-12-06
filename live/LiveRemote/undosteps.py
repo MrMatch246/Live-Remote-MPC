@@ -367,6 +367,8 @@ class Journal(object):
         self._undoing = None   # an undo / redo whose result Live shows only after the tick: (op, before, readers, time)
         self.out = []          # lines for the MPC made at the start of a tick (such an undo's name)
         self.reads = 0         # keys read (tests, measurements)
+        self.pinned = None     # the key of a gesture that stays open until unpinned (an extension tool's session,
+                               # xsession.py: every write of its results is one step, however long it lasts)
 
     # ---- Live's steps ----
     def seal(self):
@@ -429,11 +431,14 @@ class Journal(object):
         its tick gets what Live made of it (so its undo is recognised and named)"""
         self.used = False
         if self._undoing is not None:
-            op, before, readers, t0 = self._undoing
+            op, before, readers, t0, quiet = self._undoing
             after = self.read(readers)
-            if after is None or diff(before, after) or self._clock() - t0 > 1.5:
-                self._undoing = None
-                self.out.extend(self._named(op, before, after))
+            late = self._clock() - t0
+            if after is None or late > 1.5 or (diff(before, after) and (late > 0.35 or self._which(op == "undo", before, after) >= 0)):
+                self._undoing = None   # (a change no entry explains waits a few ticks: Live may still be settling it)
+                lines = self._named(op, before, after)
+                if not quiet:
+                    self.out.extend(lines)
         if self._late is not None:
             name, before, readers, prefer, multi, stale, t0 = self._late
             cur = self.read(readers)
@@ -521,6 +526,14 @@ class Journal(object):
         g["t"] = self._clock()
         return run()
 
+    def pin(self, key):
+        """the open gesture (with this key) stays open: no rest, release or held time ends it, only close()"""
+        if self._open is not None and self._open["key"] == key:
+            self.pinned = key
+
+    def unpin(self):
+        self.pinned = None
+
     def hold(self, control, on):
         """a control touched / released (Q-Link touch, a finger on a fader): its gesture lasts while held"""
         if on:
@@ -528,14 +541,16 @@ class Journal(object):
             self._held_t = self._clock()
         else:
             self.held.discard(control)
-            if not self.held and self._open is not None:
-                self.close()
+            if not self.held and self._open is not None and self._open["key"] != self.pinned:
+                self.close()   # (a pinned gesture, an extension tool's session, ends only by close())
 
     def close(self):
         """end the open gesture: its changes are one step"""
         g, self._open = self._open, None
         if g is None:
             return
+        if self.pinned == g["key"]:
+            self.pinned = None
         self.end_tick()
         self.seal()
         after = self.read(g["readers"])
@@ -546,6 +561,8 @@ class Journal(object):
     def tick(self, now=None):
         g = self._open
         now = now if now is not None else self._clock()
+        if g is not None and self.pinned == g["key"]:
+            return   # an extension tool's session: open until it is applied or cancelled
         if self.held and now - max(self._held_t, g["t"] if g is not None else 0.0) >= HELD_MAX:
             self.held.clear()   # a release that never came
         if g is not None and not self.held and now - g["t"] >= IDLE:
@@ -593,8 +610,9 @@ class Journal(object):
         return any(before.get(k, (None, None))[1] == v[frm] and after.get(k, (None, None))[1] == v[to] and v[frm] != v[to]
                    for k, v in e.change.items())
 
-    def run(self, op):
-        """undo / redo exactly one Live step; the line naming it"""
+    def run(self, op, quiet=False):
+        """undo / redo exactly one Live step; the line naming it (quiet: none, also when it is named later: an
+        extension tool's Cancel, which the MPC reports itself)"""
         self.close()
         self._flush_late()
         s = self._song
@@ -606,7 +624,9 @@ class Journal(object):
         if self._undoing is not None:   # the previous one's name first
             prev = self._undoing
             self._undoing = None
-            self.out.extend(self._named(prev[0], prev[1], self.read(prev[2])))
+            lines = self._named(prev[0], prev[1], self.read(prev[2]))
+            if not prev[4]:
+                self.out.extend(lines)
         readers = []
         for e in stack[-CANDIDATES:]:
             for r in e.readers:
@@ -617,11 +637,22 @@ class Journal(object):
         before = self.read(readers)
         (s.undo if undo else s.redo)()
         after = self.read(readers)
-        if before is not None and after is not None and not diff(before, after) and \
-                not (stack and self._quiet(stack[-1], after, undo)):
-            self._undoing = (op, before, readers, self._clock())   # Live shows it later (an unwarped clip's length)
+        if before is not None and after is not None and not (stack and self._quiet(stack[-1], after, undo)) and \
+                (not diff(before, after) or self._which(undo, before, after) < 0):
+            # Live shows (all of) it later: an unwarped clip's length, a clip's notes (its other keys may change at
+            # once): named in a later tick, once an entry's keys went back (or it is "(in Live)" after all)
+            self._undoing = (op, before, readers, self._clock(), quiet)
             return []
-        return self._named(op, before, after)
+        lines = self._named(op, before, after)
+        return [] if quiet else lines
+
+    def _which(self, undo, before, after):
+        """the index of the entry (of the latest CANDIDATES) whose keys went back, -1: none"""
+        stack = self.undos if undo else self.redos
+        for i in range(len(stack) - 1, max(-1, len(stack) - 1 - CANDIDATES), -1):
+            if self._moved(stack[i], before, after, undo):
+                return i
+        return -1
 
     def _named(self, op, before, after):
         """the UN line of the one Live step just undone / redone (before / after: the candidates' keys around it)"""

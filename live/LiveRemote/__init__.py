@@ -41,6 +41,7 @@ from .setupstatus import SetupStatus
 from .structure import NotesCache, SongCache, Watch
 from .recording import AutoPass, Recording
 from .userq import UserQLinks
+from .xsession import XSessions
 from . import undosteps
 
 try:   # development installs only (devtools.py: the probe hook, "describe"); a release has no such file
@@ -129,6 +130,7 @@ class LiveRemote(object):
         self._journal = undosteps.Journal(self._song, self._log)   # undo: one named Live step per MPC gesture
         self._journal.track = self.mpc_track
         self._cmd_queue = []                    # commands read, waiting for their tick (undosteps: one step per tick)
+        self._xs = XSessions(self, self._log)   # an extension tool's apply flow (xsession.py)
         self._take_before = None                # the snapshot before a take (its step is named when it ends)
         self._live_sel_param = None             # Live's selected parameter as last seen (a click in Live's window)
         self._xpage_checked = 0.0
@@ -357,6 +359,14 @@ class LiveRemote(object):
             self._session_box()
         except Exception as e:  # noqa: BLE001
             self._log("session box: %r" % (e,))
+        xs = getattr(self, "_xs", None)
+        if xs is not None:   # before the silence below closes the journal's gestures: a session ends by its policy
+            try:
+                last = getattr(self, "_last_cmd", 0)
+                self._send(xs.tick(now, now - last if last else 1e9))
+                self._send(self._set_key_lines(now))
+            except Exception as e:  # noqa: BLE001
+                self._log("xs: %r" % (e,))
         if getattr(self, "_last_cmd", 0) and now - self._last_cmd > 4.0:
             self._mpc_silent()
         self._auto_tick()
@@ -712,8 +722,10 @@ class LiveRemote(object):
         if j is None or not j.used:
             return False
         op = w[0]
-        if op in ("undo", "redo"):
+        if op in ("undo", "redo", "xs_commit", "xs_cancel"):
             return True
+        if op == "xs_put" and len(w) > 1:   # a tool's result: a write of its session's gesture
+            return j.starts_step("gesture", ("xs", int(w[1]) if w[1].isdigit() else -1))
         plan = self._undo_plan(op, w)
         if plan is None or plan[0] == "hold":
             return False
@@ -725,11 +737,13 @@ class LiveRemote(object):
                            "track_delete", "track_color", "clip_color", "clip_region", "clip_clear", "clip_loop",
                            "clip_loop_region", "io", "monitor", "clip_mute", "clip_paste", "mute", "solo", "arm",
                            "warp_add", "warp_del", "warp_move", "quantize", "pr_open", "rec_take", "mxv", "mxg",
-                           "gw", "gbox", "gl", "gr", "gst", "gsel", "gcnew", "gcdel", "gcerase", "gcdup", "gcmove", "gcset"))
+                           "gw", "gbox", "gl", "gr", "gst", "gsel", "gcnew", "gcdel", "gcerase", "gcdup", "gcmove", "gcset",
+                           "xs_begin"))
 
     def _run_command(self, w):
         """one command line: "@<version> op ..." is resolved in that version's track list (without
         the prefix: in the current one); a command that cannot be done is answered with CX"""
+        line = " ".join(w)
         tracks = None
         if w and w[0].startswith("@"):
             try:
@@ -747,6 +761,8 @@ class LiveRemote(object):
         if tracks is not None:
             self._tracks = tracks
         try:
+            if self._xs_holds(w, line):
+                return
             self._command(w)
         except Exception as e:  # noqa: BLE001
             gone = isinstance(e, (AttributeError, RuntimeError)) and any(t == None for _, t in self._tracks)  # noqa: E711
@@ -875,6 +891,9 @@ class LiveRemote(object):
             self._send(self._journal.run(op) if getattr(self, "_journal", None) else undosteps.Journal(self._song, self._log).run(op))
             self._structure_checked = 0.0
             return
+        if op in XSessions.OPS:   # an extension tool's apply flow (xsession.py)
+            self._send(self._xs.command(w))
+            return
         if op == "ug":   # ug <control> 1|0: a Q-Link touched / let go on the MPC: its gesture lasts while held
             if getattr(self, "_journal", None):
                 self._journal.hold(("q", w[1] if len(w) > 1 else "?"), len(w) > 2 and w[2] == "1")
@@ -898,6 +917,55 @@ class LiveRemote(object):
                 self._journal.action(name, lambda mark: self._do(w, mark), extra=extra, prefer=prefer, steps=True)
             else:
                 self._journal.action(name, lambda: self._do(w), extra=extra, prefer=prefer)
+
+    # ---- an extension tool's session (xsession.py): one undo step of its own ----
+    def _xs_holds(self, w, line):
+        """while a tool's result is in Live and not yet applied, a command that would make an undo step of its own
+        waits for the session's end (the MPC is told and asks Apply / Discard), so the session stays one step"""
+        xs = getattr(self, "_xs", None)
+        if xs is None or xs.s is None or not w or w[0] in XSessions.OPS:
+            return False
+        op = w[0]
+        if op in ("undo", "redo"):
+            step = True
+        elif getattr(self, "_journal", None) is None:
+            step = False
+        else:
+            plan = self._undo_plan(op, w)
+            step = plan is not None and plan[0] != "hold"
+        return xs.holds(line, step)
+
+    def _requeue(self, lines):
+        """commands held during a tool's session: done next, in their order"""
+        if lines:
+            self._cmd_queue[0:0] = list(lines)
+
+    def _set_key_lines(self, now):
+        """SK <key> <previous key|->: the open Set's identity for the MPC's extension state (kept on the MPC per Set,
+        never in the Set): a hash of its file; an unsaved Set a key of its own until it is saved (then the previous
+        key names where its state was). Sent on change and every few seconds."""
+        try:
+            path = getattr(self._song, "file_path", "") or ""
+        except Exception:  # noqa: BLE001
+            path = ""
+        if not hasattr(self, "_sk_untitled"):
+            import random
+            self._sk_untitled = "u%012x" % random.getrandbits(48)
+            self._sk, self._sk_prev, self._sk_t = None, "-", 0.0
+        if path:
+            h = 0xcbf29ce484222325
+            for b in path.encode("utf-8", "replace"):
+                h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+            key = "%016x" % h
+        else:
+            key = self._sk_untitled
+        if key != self._sk:
+            self._sk_prev = self._sk or "-"   # a Save As or a first save: the state moves with the Set
+            self._sk = key
+        elif now - self._sk_t < STRUCTURE_RESEND:
+            return []
+        self._sk_t = now
+        return ["SK %s %s" % (key, self._sk_prev)]
 
     # ---- undo: which commands are one named step of Live's (undosteps.py) ----
     # Not a step: transport, selection, view, streams and listings, launching, and settings Live keeps out of its
@@ -2157,7 +2225,8 @@ class LiveRemote(object):
 
     # ---- piano roll: the one clip the MPC edits ----
     # PRB <track> <clip start> <loop start> <loop end> <start marker> <length> <looping>
-    # PRN <id>:<pitch>:<start>:<duration>:<velocity>:<mute> ...   (clip time, beats)       PRE
+    # PRN <id>:<pitch>:<start>:<duration>:<velocity>:<mute>:<chance>:<velocity range>:<release velocity> ...
+    #     (clip time, beats; Live's Chance 0..1)                                              PRE
     def _pr_clip(self):
         t, start = self._pr
         if t == None:   # noqa: E711 - the track was deleted
@@ -2211,8 +2280,10 @@ class LiveRemote(object):
             w["region"] = "%.4f %.4f %.4f %.4f %d" % (c.loop_start, c.loop_end, c.start_marker, length, int(c.looping))
             body, chunk = [], []
             for n in notes:
-                chunk.append("%d:%d:%.4f:%.4f:%d:%d" % (n.note_id, n.pitch, n.start_time, n.duration, int(n.velocity), int(n.mute)))
-                if len(chunk) == 30:
+                chunk.append("%d:%d:%.4f:%.4f:%d:%d:%.3f:%.1f:%.1f" % (
+                    n.note_id, n.pitch, n.start_time, n.duration, int(n.velocity), int(n.mute),
+                    getattr(n, "probability", 1.0), getattr(n, "velocity_deviation", 0.0), getattr(n, "release_velocity", 64.0)))
+                if len(chunk) == 24:
                     body.append("PRN " + " ".join(chunk))
                     chunk = []
             if chunk:

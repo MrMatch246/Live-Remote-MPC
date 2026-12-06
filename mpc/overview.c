@@ -27,6 +27,8 @@ static void sel_want_try(void);                          /* ui.c: SL's track, on
 static void sl_line(char *l);                            /* ui.c */
 static void ss_fresh(void);                              /* view_session.c: the scene starts where Live's is */
 static void cx_line(char *l);                            /* ui.c */
+static void xs_line(const char *l);                      /* ext_host.c: XS, a tool's session */
+static void xh_sk_line(const char *l);                   /* ext_host.c: SK, the open Set's key */
 
 #define MAX_TRACKS 256
 #define MAX_CLIPS 4096
@@ -329,7 +331,7 @@ static void state_line(char *l) {
     case 'L': if (l[1] == 'K') { live_link = atoi(l + 3) != 0; break; }   /* LK <0|1>: Live's Link switch */
               sscanf(l + 2, "%lf", &stage.length); stage.length = fin(stage.length); if (stage.length < 0) stage.length = 0; break;
     case 'P': if (l[1] == 'R') pr_line(l); else if (l[1] == 'D') pd_line_same(l); else am_list_line(l); break;
-    case 'X': x_line(l); break;
+    case 'X': if (l[1] == 'S') xs_line(l); else x_line(l); break;   /* XS: a tool's session (ext_host.c) */
     case 'U':   /* UN <undo|redo> <what changed>: Undo says what it undid; UC <can undo> <can redo> */
         if (l[1] == 'N' && l[2] == ' ') {
             char op[8] = "", what[160] = ""; int k = 0;
@@ -390,6 +392,7 @@ static void state_line(char *l) {
         break;
     case 'S': {
         if (l[1] == 'C') { pr_scale_line(l); break; }   /* SC: the Set's scale */
+        if (l[1] == 'K') { xh_sk_line(l); break; }   /* SK: the open Set's key, for the extensions' state (ext_host.c) */
         if (l[1] == 'D') { toast(l[3] == '1' ? "Clips copied after the selection (no automation)" : "Not empty after the selection"); break; }   /* SD: section_dup's answer */
         if (l[1] == 'L') { sl_line(l); break; }   /* SL: an MPC action's result is selected (ui.c) */
         if (l[1] == 'W') {   /* SW <0|1>: Live's start waits (Link's bar); a moment for the script to answer our Play */

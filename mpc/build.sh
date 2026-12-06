@@ -25,12 +25,12 @@ T="-target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 -O2 -Wall"
 [ $MODE = release ] && T="$T -s"   # a release carries no debug information (and with it no build paths)
 BUILD="$VERSION"; if [ $MODE = dev ] && [ -z "$LR_VERSION" ]; then BUILD="$VERSION-dev"; fi   # (a product version of a dev build ends in .dev)
 if [ $MODE = dev ]; then
-    "$ZIGCC" cc $T -Wno-misleading-indentation -DLR_DEV=1 -DLR_BUILD="\"$BUILD\"" -I"$GEN" -o "$OUT/lrmpc" "$DIR/lrmpc.c" -lm -lpthread
+    "$ZIGCC" cc $T -Wno-misleading-indentation -DLR_DEV=1 -DLR_BUILD="\"$BUILD\"" -I"$GEN" -o "$OUT/lrmpc" "$DIR/lrmpc.c" -lm -lpthread -ldl
     "$ZIGCC" cc $T -o "$OUT/udprelay" "$DIR/tools/udprelay.c"
     "$ZIGCC" cc $T -o "$OUT/udpsend" "$DIR/tools/udpsend.c"
     "$ZIGCC" cc $T -o "$OUT/udpdump" "$DIR/tools/udpdump.c"
     echo "built $OUT: lrmpc (development: test hooks), udprelay, udpsend, udpdump"
 else
-    "$ZIGCC" cc $T -Wno-misleading-indentation -DLR_BUILD="\"$VERSION\"" -I"$GEN" -o "$OUT/lrmpc" "$DIR/lrmpc.c" -lm -lpthread
+    "$ZIGCC" cc $T -Wno-misleading-indentation -DLR_BUILD="\"$VERSION\"" -I"$GEN" -o "$OUT/lrmpc" "$DIR/lrmpc.c" -lm -lpthread -ldl
     echo "built $OUT/lrmpc (release)"
 fi
