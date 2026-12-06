@@ -315,6 +315,19 @@ static int pr_open_slot(int track, int scene) {   /* a Session clip: its start i
     model_dirty = 1;
     return 1;
 }
+static int pr_open_at(int track, double start) {   /* a clip by its place (arrangement start, or -(scene + 1)), which the
+                                                     MPC may not know yet: its block (PRB) tells the rest */
+    if (track < 0 || track >= song.nt) return 0;
+    es_commit_auto();
+    memset(&pr, 0, sizeof pr);
+    pr.open = 1; pr.track = track; pr.track_id = song.t[track].id; pr.clip_start = start;
+    pr.loop_start = 0; pr.loop_end = 4; pr.length = 4; pr.looping = 1;
+    pr_nexp = 0; pr_cur = -1; pr_dirty_t = 0; pr_fitted = 0;
+    pr_fit();
+    live_cmd("pr_open %d %.4f", track, start);
+    model_dirty = 1;
+    return 1;
+}
 static void pr_close(void) {
     if (!pr.open) return;
     pr_commit();   /* what is still pending is Live's to do; the next open shows Live's notes */

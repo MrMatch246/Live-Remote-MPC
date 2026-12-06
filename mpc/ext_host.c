@@ -384,7 +384,9 @@ static struct {
     int seq, sent_seq, acked_seq; double sent_t, change_t;   /* seq: the newest result computed */
     double begin_t;
     int wrote;              /* a result went to Live: it changed */
-    int ending;             /* 1 apply, 2 discard sent: waiting for XS done */
+    int ending;             /* 1 apply, 2 discard, 3 Keep + Next sent: waiting for XS done / next */
+    int next_wait;          /* Keep + Next: the tool goes on on the duplicate once its notes are here (pr) */
+    double next_t;
     double end_t, end_first_t;
     char name[96];
     int created_shown;      /* a new clip: the piano roll opened on it */
@@ -447,7 +449,7 @@ static int xs_is_drum(void) { return xs.track == tp.sel && pd.have; }
 static void xs_context(lrx_context *cp);
 static void xs_run(void) {
     const struct xh_tool *t = xs_t();
-    if (!t) return;
+    if (!t || xs.next_wait) return;   /* (Keep + Next: the duplicate's notes first) */
     lrx_context c; xs_context(&c);
     lrx_note in[XH_MAXIN]; memcpy(in, xs.in, sizeof in[0] * (size_t)xs.nin);   /* the tool gets a copy: the input stays */
     xh_in_ext = t->ext; lr_stage = "extension";
@@ -667,6 +669,58 @@ static void xs_end(int apply) {   /* Apply (1) or Cancel (0) */
     xs_changed();
 }
 
+/* ---- Keep + Next (a Generate page): Apply, the clip duplicated right after itself (the script places it: see
+ * xsession.py), and the same tool, its page and its state go on there with a new roll ---- */
+static void xs_keep_next(void) {
+    if (!xs.open || xs.ending || xs.next_wait || xs.point != LRX_GENERATE) return;
+    if (!xs.begun || (!xs.wrote && xs.sent_seq == 0)) { ui_flash("Nothing made yet to keep"); return; }
+    if (xs.sent_seq != xs.seq) xs_send_result();
+    xs.ending = 3; xs.end_t = xs.end_first_t = now_s();
+    live_cmd("xs_next %d %d %s", xs.sid, xs.seq, xs.name);
+    xs_changed();
+}
+static void xs_applied_tool(void) {   /* the tool may keep what it made (a history) */
+    const struct xh_tool *t = xs_t();
+    if (t && t->t->size >= offsetof(lrx_tool, applied) + sizeof t->t->applied && t->t->applied) {
+        lrx_context c; xs_context(&c);
+        xh_in_ext = t->ext; t->t->applied(xs.inst, &c, xs.out, xs.nout); xh_in_ext = -1;
+    }
+}
+static void ct_follow_clip(int track, double start);   /* cliptool.c: the Clip view on the duplicate */
+static void xs_continue(double start) {   /* the session ended applied; the tool goes on on the duplicate at start */
+    int ti = xs.tool, point = xs.point, track = xs.track; void *inst = xs.inst; uint32_t seed = xs.seed;
+    if (ti < 0 || track < 0 || track >= song.nt) { xs_finish_local(1); return; }
+    xh_params_save();
+    xs.inst = NULL;   /* (the instance goes on: its page state, its settings) */
+    xs_reset();
+    xs.open = 1; xs.point = point; xs.target = LRX_CLIP; xs.track = track; xs.track_id = song.t[track].id; xs.start = start;
+    xs.tool = ti; xs.inst = inst; xs.seed = seed; xs.next_wait = 1; xs.next_t = now_s();
+    ct_follow_clip(track, start);
+    xs_changed();
+}
+#define XS_NEXT_WAIT 8.0   /* the duplicate's notes not here by then: the session ends (applied) */
+static void xs_next_tick(double t) {
+    if (t - xs.next_t > XS_NEXT_WAIT) { toast("Applied; the new clip did not come"); xs_finish_local(1); return; }
+    if (!pr.open || !pr.loaded || pr.track != xs.track || fabs(pr.clip_start - xs.start) > 1e-3 || pr_pending()) return;
+    xs_ranges();
+    if (!xs_collect_input()) return;
+    xs_take_base();
+    xs.next_wait = 0;
+    xs.seed = xs.seed * 1103515245u + 12345u; if (!xs.seed) xs.seed = 1;   /* a new roll */
+    struct xh_tool *tt = &xh_tool[xs.tool];
+    if (tt->t->size >= offsetof(lrx_tool, next) + sizeof tt->t->next && tt->t->next) {
+        lrx_context c; xs_context(&c);
+        double was[XH_MAXP]; memcpy(was, tt->v, sizeof was);
+        xh_in_ext = tt->ext; tt->t->next(xs.inst, &c, tt->v); xh_in_ext = -1;
+        for (int i = 0; i < tt->t->nparams; i++) {
+            tt->v[i] = xh_pclamp(&tt->t->params[i], tt->v[i]);
+            if ((tt->t->params[i].flags & LRX_P_PER_SET) && tt->v[i] != was[i]) xh_set_param_save(tt, i);
+        }
+    }
+    xs_begin_now();
+    xs_run();
+}
+
 /* ---- the leave sheet: Apply / Discard, Don't ask again ---- */
 static struct { int open, sel, dont, down; void (*then)(int); int arg; char title[120]; } xsl;
 static void settings_save(void);
@@ -745,7 +799,7 @@ static const struct viewdef vw_xsleave = {
     .draw = xsl_draw, .touch = xsl_touch, .wheel = xsl_wheel, .press = xsl_press, .back = xsl_back,
 };
 
-/* ---- from the script: XS <sid> ok <seq> | held | ending | done apply|discard | gone ---- */
+/* ---- from the script: XS <sid> ok <seq> | held | ending | done apply|discard | next <start>|- <why> | gone ---- */
 static void xs_line(const char *l) {
     int sid; char what[16] = ""; int k = 0;
     if (sscanf(l + 2, " %d %15s %n", &sid, what, &k) < 2 || !xs.open || !xs.begun || sid != xs.sid) return;
@@ -760,12 +814,21 @@ static void xs_line(const char *l) {
         int applied = !strncmp(l + 2 + k, "apply", 5);
         char b[120]; snprintf(b, sizeof b, applied ? "Applied: %.100s" : "Discarded: %.100s", xs.name);
         toast(b);
-        const struct xh_tool *t = xs_t();
-        if (applied && t && t->t->size >= offsetof(lrx_tool, applied) + sizeof t->t->applied && t->t->applied) {
-            lrx_context c; xs_context(&c);   /* the tool may keep what it made (a history) */
-            xh_in_ext = t->ext; t->t->applied(xs.inst, &c, xs.out, xs.nout); xh_in_ext = -1;
-        }
+        if (applied) xs_applied_tool();
         xs_finish_local(applied);
+    } else if (!strcmp(what, "next")) {   /* Keep + Next: applied; the duplicate's place, or why there is none */
+        const char *r = l + 2 + k;
+        char b[120];
+        xs_applied_tool();
+        if (r[0] == '-' && (r[1] == ' ' || !r[1])) {   /* (a Session start is negative: "-3.0000") */
+            snprintf(b, sizeof b, "Applied. %s", strstr(r, "busy") ? "No next clip: a clip is in the way" : "No next clip: Live made none");
+            toast(b);
+            xs_finish_local(1);
+        } else {
+            snprintf(b, sizeof b, "Kept: %.100s", xs.name);
+            toast(b);
+            xs_continue(atof(r));
+        }
     } else if (!strcmp(what, "stale")) {   /* the clip changed in Live meanwhile: read it again, the tool starts afresh */
         int point = xs.point;
         toast("The clip changed in Live: pick the tool again");
@@ -778,12 +841,16 @@ static void xs_line(const char *l) {
     }
 }
 static void xs_tick(double t) {
+    if (xs.open && xs.next_wait) { xs_next_tick(t); return; }
     if (!xs.open || !xs.begun) return;
     if (xs.ending) {
-        if (t - xs.end_first_t > XS_GIVEUP) { toast("Live did not answer"); xs_finish_local(xs.ending == 1); return; }
+        if (t - xs.end_first_t > XS_GIVEUP) { toast("Live did not answer"); xs_finish_local(xs.ending != 2); return; }
         if (t - xs.end_t > XS_RESEND) {
             xs.end_t = t;
-            if (xs.ending == 1) { if (xs.acked_seq < xs.seq) xs_send_result(); live_cmd("xs_commit %d %d %s", xs.sid, xs.seq, xs.name); }
+            if (xs.ending != 2) {
+                if (xs.acked_seq < xs.seq) xs_send_result();
+                live_cmd("%s %d %d %s", xs.ending == 3 ? "xs_next" : "xs_commit", xs.sid, xs.seq, xs.name);
+            }
             else live_cmd("xs_cancel %d %s", xs.sid, xs.name);
         }
         return;
@@ -798,7 +865,7 @@ static void xs_tick(double t) {
 /* lrmpc ends without a word (SIGTERM): never left half done */
 static void xs_shutdown(void) {
     if (!xs.open || !xs.begun || (!xs.wrote && !xs.sent_seq)) return;
-    int apply = xs.ending ? xs.ending == 1 : xs_leave_policy == XSL_APPLY;   /* (an answer given: sent once more) */
+    int apply = xs.ending ? xs.ending != 2 : xs_leave_policy == XSL_APPLY;   /* (an answer given: sent once more) */
     for (int k = 0; k < 2; k++) {
         if (apply) live_cmd("xs_commit %d %d %s", xs.sid, xs.seq, xs.name); else live_cmd("xs_cancel %d %s", xs.sid, xs.name);
     }

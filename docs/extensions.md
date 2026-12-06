@@ -52,6 +52,7 @@ Each **tool** (`lrx_tool`) names its extension point, its parameters and its fun
 | `status` | optional: one line of state under the tool's name ("Progression 2 of 5") |
 | `pads`, `perform`, `page` | the other points' functions |
 | `applied` | optional: the result was applied, with the notes as written (a tool may keep a history); not called on Cancel |
+| `next` | optional (a Generate page): Keep + Next goes on in a duplicate: set up the next roll (the seed is new already) |
 
 ## 3. Parameters
 Declared, never drawn by the extension (`lrx_param`): `id` (stable: stored values name it), `name`, `kind`, `min`,
@@ -114,7 +115,7 @@ An extension's own page over both panes (as Home or Settings), drawn entirely by
   value text, position of the arc), `turn()`, `bank_name()`. The keys keep their meaning; nothing outside the page
   changes.
 - Host services: `set_value()` (one of the tool's declared parameters) and `command()`: `LRX_CMD_RUN`,
-  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`.
+  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`, `LRX_CMD_KEEP_NEXT` (section 5).
 - **An `LRX_PAGE` tool** is a tile on Home; - closes its page.
 - **A Transform / Generate tool with `LRX_T_OWN_PAGE`** opens its page in place of the parameter cells, from the
   same places (the Clip view's tab, the Session, the Song). The session is the same: `run()` may return -1 until the
@@ -141,6 +142,13 @@ The host owns it; a tool only computes.
    result once; the MPC shows "Applied" / "Discarded" when that is done.
 4. Leaving the tool otherwise asks Apply / Discard (or follows Settings > Leaving unapplied tools); see
    design.md, section 19.
+5. **Keep + Next** (a Generate page's own button: `command(LRX_CMD_KEEP_NEXT)`): Apply, then the clip is duplicated
+   right after itself as a step of its own ("<track>: Duplicate clip"), and the same tool, its page and its state go
+   on in a new session on the duplicate with a new seed; the tool's optional `next()` sets up rolls that are not the
+   seed's (Melody Gen: new chords, a new groove). Arrangement: at the clip's end; a clip in that place is never
+   overwritten (applied, no next clip, the page closes); an arrangement loop on exactly the clip moves on with it.
+   Session: the next free slot below (a new scene right below when none is free); a playing clip hands over to the
+   duplicate. Undo takes back the duplicate's result, then the duplicate, then the kept result, each in turn.
 
 ## 6. State
 `lrx_host` offers small persistent blobs per extension (up to 64 KB each), by key:

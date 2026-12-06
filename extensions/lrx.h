@@ -170,7 +170,9 @@ enum lrx_command {
     LRX_CMD_REROLL = 2,    /* a new roll (a new seed), then run */
     LRX_CMD_APPLY = 3,     /* Apply the result (Generate) */
     LRX_CMD_CANCEL = 4,    /* Cancel: the clip as it was (Generate) */
-    LRX_CMD_CLOSE = 5      /* close the page (LRX_PAGE; a Generate page: as Cancel) */
+    LRX_CMD_CLOSE = 5,     /* close the page (LRX_PAGE; a Generate page: as Cancel) */
+    LRX_CMD_KEEP_NEXT = 6  /* Keep + Next (a Generate page's own button): Apply, then the session goes on in a
+                              duplicate of the clip right after it with a new roll (lrx_tool.next) */
 };
 
 /* ---- Pads, Perform, Page (ABI defined; see docs/extensions.md for the host's state) ---- */
@@ -280,6 +282,11 @@ typedef struct lrx_tool {
     /* optional (Transform / Generate): the result was applied (Apply, or leaving with Apply); notes as written. A tool
      * may keep them (a history of what it made). Not called on Cancel. */
     void (*applied)(void *inst, const lrx_context *ctx, const lrx_note *notes, int32_t n);
+    /* optional (Generate, a tool with its own page): Keep + Next (LRX_CMD_KEEP_NEXT). The result was applied (applied() was called), the
+     * clip was duplicated right after itself and a new session begins on the duplicate with this instance. The seed
+     * is already a new one; a tool whose parts are not rolled by the seed alone sets up the next roll here (values are
+     * writable), then the host runs it. NULL: the new seed alone. */
+    void (*next)(void *inst, const lrx_context *ctx, double *values);
 } lrx_tool;
 
 /* ---- the manifest ---- */

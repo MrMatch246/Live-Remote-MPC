@@ -119,6 +119,10 @@ static int ct_pick(int ti) {   /* a tool from the list: the session begins (or g
     return 1;
 }
 static void pr_open_new(int track, int target, double start, double length);
+static void ct_follow_clip(int track, double start) {   /* Keep + Next: the piano roll on the duplicate (the tool goes on) */
+    ct_new.on = 0; ct_dirty = 1;
+    pr_open_at(track, start);
+}
 /* the Clip view after a session: back to the notes; a new clip that was discarded is gone: back where it came from */
 static const struct viewdef vw_clip;
 static void cl_tab_notes(void);
@@ -294,7 +298,7 @@ static void ct_draw_panel(int x, int y, int w, int h) {
     ct_hit_add(x, y, CT_LEFT_W, 10 + font_xlight37.height + 6, -1, 1);
     text_fit(&font_light13, x + 16, y + 16 + font_xlight37.height, xh_ext[t->ext].m->name, 0x989A98, CT_LEFT_W - 24);
     char st[96] = "";
-    if (xs.ending) snprintf(st, sizeof st, xs.ending == 1 ? "Applying" : "Discarding");
+    if (xs.ending) snprintf(st, sizeof st, xs.ending == 2 ? "Discarding" : "Applying");
     else if (xs.failed) snprintf(st, sizeof st, "%s", xs.why);
     else if (t->t->status) { xh_in_ext = t->ext; if (t->t->status(xs.inst, t->v, st, sizeof st) <= 0) st[0] = 0; xh_in_ext = -1; st[sizeof st - 1] = 0; }
     if (!st[0] && xs.point == LRX_TRANSFORM) snprintf(st, sizeof st, "%d note%s in, %d out", xs.nin, xs.nin == 1 ? "" : "s", xs.nout);

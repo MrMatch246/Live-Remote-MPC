@@ -12,11 +12,17 @@
 #                                                    pitch:start:duration:velocity:mute:chance:velocity range:release
 #   xs_commit <sid> <seq> <name>                     Apply: result seq stays, as one undo step named <name>
 #   xs_cancel <sid> <name>                           Cancel: the clip back as it was (a created clip deleted)
+#   xs_next <sid> <seq> <name>                       Keep + Next: Apply, then the clip duplicated right after itself
+#                                                    as a step of its own (see _duplicate); the MPC goes on there
 # Answers (state lines):
 #   XS <sid> ok <seq>        result seq is in Live
 #   XS <sid> held            an MPC command that makes an undo step arrived while the session is open: it waits until
 #                            the MPC applies or cancels (so the session stays one step of its own)
+#   XS <sid> ending          the end is being made (its steps undone, the duplicate): "done" / "next" follows
 #   XS <sid> done apply|discard   the session ended
+#   XS <sid> next <start>    Keep + Next: applied, and the duplicate is at <start> on the same track (arrangement
+#                            start, or -(scene + 1))
+#   XS <sid> next - busy|gone|failed   applied, no duplicate: a clip is in its place, the clip went, Live refused
 #   XS <sid> gone            the session is unknown or its clip went: the MPC closes it
 #   XS <sid> failed          Live refused the result (no MIDI clip can be made there): the MPC closes it
 #   XS <sid> stale           the input names notes the clip no longer has (the MPC showed an older state): nothing
@@ -92,6 +98,7 @@ class Session(object):
         self.writes = 0             # results written into Live
         self.final = None           # the last result written (its fields), what Apply keeps
         self.input = None           # the ids of the notes the result replaces, as the clip had them
+        self.next = False           # Keep + Next: the clip is duplicated after the Apply
         self.written = set()        # the ids of every note the session wrote
         self.t = now                # the MPC's last word about it
 
@@ -102,7 +109,7 @@ class Stale(Exception):
 
 class XSessions(object):
     """the apply flow. host: the LiveRemote control surface (tracks, journal, readers, sending)"""
-    OPS = frozenset(("xs_begin", "xs_in", "xs_put", "xs_commit", "xs_cancel"))
+    OPS = frozenset(("xs_begin", "xs_in", "xs_put", "xs_commit", "xs_cancel", "xs_next"))
 
     def __init__(self, host, log, clock=time.time):
         self._h = host
@@ -113,11 +120,14 @@ class XSessions(object):
         self._done = {}        # sid -> the answer of an ended session (a repeated commit / cancel gets it again)
         self._settle = None    # (when, entry): an applied session's journal entry, read again once Live has settled
         self._unwind = None    # a session's end in progress: its steps being undone (see the top)
+        self._dup = None       # Keep + Next: an applied session whose clip is duplicated at the next tick
 
     @property
     def ending(self):
-        """the session whose end undoes its steps now, or None"""
-        return self._unwind["s"] if self._unwind is not None else None
+        """the session whose end is being made now (its steps undone, its clip duplicated), or None"""
+        if self._unwind is not None:
+            return self._unwind["s"]
+        return self._dup["s"] if self._dup is not None else None
 
     # ---- the clip ----
     def _clip(self, s):
@@ -163,10 +173,10 @@ class XSessions(object):
             return []
         if op == "xs_begin":
             return self._begin(sid, w)
-        if self._unwind is not None and self._unwind["s"].sid == sid:
+        if self.ending is not None and self.ending.sid == sid:
             return ["XS %d ending" % sid]   # "done" comes when its history is made; the MPC waits for it
         if sid in self._done and (self.s is None or self.s.sid != sid):
-            return ["XS %d %s" % (sid, self._done[sid])] if op in ("xs_commit", "xs_cancel") else []
+            return ["XS %d %s" % (sid, self._done[sid])] if op in ("xs_commit", "xs_cancel", "xs_next") else []
         s = self.s
         if s is None or s.sid != sid:
             return ["XS %d gone" % sid]
@@ -185,9 +195,10 @@ class XSessions(object):
             parts = s.puts.setdefault(seq, ({}, n, self._clock()))[0]
             parts[k] = [x.split(":") for x in w[5:] if x != "-"]
             return self._try_apply(s)
-        if op == "xs_commit":
+        if op in ("xs_commit", "xs_next"):
             seq = int(w[2])
             s.name = " ".join(w[3:]) or s.name
+            s.next = op == "xs_next"
             if s.wrote and s.applied < seq and seq in s.puts and self._clock() - s.puts[seq][2] < 1.0:
                 return []   # its last parts may still come (the MPC repeats the commit)
             return self._end(s, True)
@@ -316,15 +327,96 @@ class XSessions(object):
                 self._verify = (self._clock() + VERIFY, s)
         elif s.wrote and not apply:   # (no journal: the tests' minimal script) write the original back
             self._restore(s)
+        if apply and s.next:
+            return self._dup_later(s)
         return self._done_lines(s, apply)
 
-    def _done_lines(self, s, apply):
-        word = "apply" if apply else "discard"
-        self._done[s.sid] = "done " + word
+    def _done_lines(self, s, apply, answer=None):
+        answer = answer or "done " + ("apply" if apply else "discard")
+        self._done[s.sid] = answer
         for k in list(self._done)[:-16]:
             del self._done[k]
         self._h._requeue(s.held)
-        return ["XS %d done %s" % (s.sid, word)]
+        return ["XS %d %s" % (s.sid, answer)]
+
+    # ---- Keep + Next ----
+    def _dup_later(self, s):
+        """the Apply is made: the duplicate follows at the next tick (Live joins two steps begun in one tick)"""
+        self._dup = dict(s=s, wait=1)
+        return []
+
+    def _dup_tick(self):
+        d = self._dup
+        if d["wait"] > 0:
+            d["wait"] -= 1
+            return []
+        self._dup = None
+        s = d["s"]
+        try:
+            at, why = self._duplicate(s)
+        except Exception as e:  # noqa: BLE001
+            self._log("xs duplicate: %r" % (e,))
+            at, why = None, "failed"
+        return self._done_lines(s, True, "next - %s" % why if at is None else "next %.4f" % at)
+
+    def _duplicate(self, s):
+        """the applied clip again right after itself on its track, as Live's own Duplicate does it, as one step
+        "<track>: Duplicate clip". (start, None), or (None, why).
+        Arrangement: at its end, with its length, loop and name; a clip in that place is never overwritten (busy).
+        If the arrangement loop is on exactly this clip, it moves on to the duplicate (so it is heard in place).
+        Session: the next free slot below (Live 12.4's Track.duplicate_clip_slot overwrites the slot below whatever it
+        holds, so the copy is made here); none free: a new scene right below. A playing clip hands over to the
+        duplicate (launched, quantized as a press of it)."""
+        h, j = self._h, self._h._journal
+        c = self._clip(s)
+        if c is None:
+            return None, "gone"
+        t = s.track
+        ti = h._index_of(t)
+        name = "%s: Duplicate clip" % h._tname(ti)
+        act = (lambda run, extra: j.action(name, run, extra=extra)) if j is not None else (lambda run, extra: run())
+        if s.where == "slot" or s.start < 0:
+            scene = int(s.start) if s.where == "slot" else int(round(-s.start)) - 1
+            slots = list(t.clip_slots)
+            dst = next((k for k in range(scene + 1, len(slots)) if not slots[k].has_clip), None)
+            playing = bool(getattr(slots[scene], "is_playing", False))
+
+            def run():
+                k = dst
+                if k is None:   # no free slot below: a new scene right below it (Live's Duplicate makes one then)
+                    h._song.create_scene(scene + 1)
+                    k = scene + 1
+                t.clip_slots[scene].duplicate_clip_to(t.clip_slots[k])
+                return k
+
+            res = {}
+            act(lambda: res.setdefault("k", run()), [h._session_reader()])
+            k = res.get("k")
+            if k is None:   # (Live shows a slot's copy a tick later: its slot is not asked here)
+                return None, "failed"
+            if playing:
+                t.clip_slots[k].fire()
+            return -(k + 1.0), None
+        a, b = c.start_time, c.end_time
+        n = b - a
+        for x in t.arrangement_clips:
+            if abs(x.start_time - a) < 1e-6:
+                continue
+            if x.start_time < b + n - 1e-6 and x.end_time > b + 1e-6:
+                return None, "busy"
+        song = h._song
+        looped = bool(getattr(song, "loop", False)) and abs(song.loop_start - a) < 1e-3 and abs(song.loop_length - n) < 1e-3
+
+        def run():
+            h._keeping_live_view(lambda: t.duplicate_clip_to_arrangement(c, b))
+            if looped:
+                song.loop_start = b
+
+        act(run, h._clips_of(ti))
+        if not any(abs(x.start_time - b) < 1e-3 for x in t.arrangement_clips):
+            return None, "failed"
+        return b, None
+
 
     def _write_final(self, s):
         """the last result as one write: it replaces the input and any note the session wrote that is still there"""
@@ -366,6 +458,8 @@ class XSessions(object):
                     j.action("%s discarded" % s.name, lambda: self._restore(s), extra=self._readers(s))
             except Exception as e:  # noqa: BLE001
                 self._log("xs end: %r" % (e,))
+            if u["apply"] and s.next:
+                return self._dup_later(s)
             return self._done_lines(s, u["apply"])
         j.run("undo", quiet=True)
         u["undos"] += 1
@@ -400,6 +494,8 @@ class XSessions(object):
         out = []
         if self._unwind is not None:
             out += self._unwind_tick(now)
+        elif self._dup is not None:
+            out += self._dup_tick()
         if self._settle is not None and now >= self._settle[0]:
             _t, e = self._settle
             self._settle = None
