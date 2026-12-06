@@ -926,6 +926,8 @@ class LiveRemote(object):
         if xs is None or xs.s is None or not w or w[0] in XSessions.OPS:
             return False
         op = w[0]
+        if op == "ug":   # a Q-Link's touch: no step of its own (the tool's Q-Links touch too)
+            return False
         if op in ("undo", "redo"):
             step = True
         elif getattr(self, "_journal", None) is None:

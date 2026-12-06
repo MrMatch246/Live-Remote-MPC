@@ -454,3 +454,13 @@ extension points and how to build one: [extensions.md](extensions.md).
   A change made in Live's own window while a tool is open can split its step (Live commits its own steps).
 - **State**: an extension may keep state for every Set or for the open Set only; it is kept on the MPC by the Set's
   file and never written into the Set.
+
+### Planned extension points (not built)
+Ideas for further points; the interface is open for them, nothing of this exists yet:
+- **Automation shapes**: an LFO, a ramp or random steps written into a clip's envelopes or over a time range.
+- **Q-Link pages**: a macro that morphs between snapshots of several parameters; an XY pad over two parameters.
+- **Structure tools**: locators from where clips change, scenes from the arrangement's sections, a song form laid
+  out as locators.
+- **Browser sources**: favourites, and samples similar to the selected one, as places in the Browser.
+- **Status-bar widgets**: a small readout of the extension's own in the status bar.
+- **Audio-clip tools**: slice an audio clip to a MIDI clip with a Drum Rack; warp markers from its transients.

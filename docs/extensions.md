@@ -88,20 +88,26 @@ empty Session slot or a time range on a track in the Arrangement (a new clip is 
 context names the target (`target`) and its length; `others` may carry other tracks' notes in the span.
 - Where: the Clip view's Generate tab; the Session (a clip, or an empty slot); the Song (a clip, or a time selection).
 
-### Pad mode (defined; the host does not offer it yet)
+### Pad mode (defined; not offered yet)
 `lrx_pad_ops`: `pad()` gets a pad's press, release or aftertouch with the Pad Bank and returns MIDI messages for the
 selected track; `colors()` gives the 16 pads' colours. A pad mode will be chosen like the built-in ones (Drum,
 Melody, Track, Launch) and keeps the keys' meanings.
 
-### Perform (defined; the host does not offer it yet)
+### Perform (defined; not offered yet)
 `lrx_perform_ops`: `midi_in()` sees the pads' MIDI on its way to Live and may replace it; `clock()` gets Live's beat,
 tempo and play state every frame and returns messages due before `until` (an arpeggiator, a chord memory, a
 repeater). Messages go to Live through the "Live Remote" MIDI port.
 
-### Page (defined; the host does not offer it yet)
+### Page (defined; not offered yet)
 `lrx_page_ops`: an extension's own page, a tile on Home. `draw()` paints the page's region (`lrx_canvas`, with the
 screen font through `text()`), `touch()` gets fingers in region coordinates, `tick()` runs every frame while shown;
 the tool's parameters are the page's Q-Links and cells as for the other points.
+
+### What "not offered yet" means
+The host loads tools of these points and checks them now as it will use them (a pad mode needs `pad()` and
+`colors()`, a perform tool `midi_in()` or `clock()`, a page `draw()`; each ops struct's `size` covers its functions),
+so an extension built against ABI 1 today loads the same way once they are offered. Until then their tools appear in
+no list and none of their functions is called. Further point ideas are listed in design.md, section 19.
 
 ## 5. The apply flow (Transform, Generate)
 The host owns it; a tool only computes.

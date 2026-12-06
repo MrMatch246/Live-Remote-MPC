@@ -215,6 +215,11 @@ static void ct_draw_list(int x, int y, int w, int h) {
         if (tc[ct_sel] == 0 && hy[xh_tool[ct_sel].ext] == a - head) hb = a - head;   /* with its heading */
         if (hb - ct_scroll < 0) ct_scroll = hb - 12;
         if (a + th + 12 - ct_scroll > h) ct_scroll = a + th + 12 - h;
+        if (ct_tools_step(ct_sel, 1) == ct_sel && xh_nproblem) {   /* the last tool: what did not load in view too */
+            int end = yo + xh_nproblem * 24 + 8;
+            if (end - ct_scroll > h) ct_scroll = end - h;
+            if (a - ct_scroll < 0) ct_scroll = a - 12;
+        }
         if (ct_scroll < 0) ct_scroll = 0;
     }
     clip_set(x, y, x + w, y + h);

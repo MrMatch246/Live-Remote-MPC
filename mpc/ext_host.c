@@ -1,7 +1,8 @@
 /* ext_host.c: Live Remote's extensions (extensions/lrx.h), included by lrmpc.c before the Clip view.
  *
  * Loading: the built-in MIDI Tools (extensions/miditools, linked in, through the same interface) and every
- * /data/liveremote/ext/<name>.so whose manifest is valid for LRX_ABI. An extension that crashed or hung lrmpc while
+ * /data/liveremote/ext/<name>.so whose manifest is valid for LRX_ABI. Tools of every point are validated; the
+ * Transform and Generate tabs offer theirs, Pad mode, Perform and Page tools are not offered yet (docs/extensions.md). An extension that crashed or hung lrmpc while
  * one of its functions ran is named in /data/liveremote/ext/disabled and not loaded again until that line goes.
  *
  * State: per extension, small blobs under /data/liveremote/extdata/<extension id>/ (global/<key>, and set-<set key>/
@@ -173,6 +174,17 @@ static int xh_tool_ok(const lrx_tool *t, char *why, size_t n) {
     if (!t->id || !t->name || !t->id[0] || !t->name[0]) { snprintf(why, n, "a tool without id or name"); return 0; }
     if (t->point < LRX_TRANSFORM || t->point > LRX_PAGE) { snprintf(why, n, "%s: unknown point %d", t->id, t->point); return 0; }
     if ((t->point == LRX_TRANSFORM || t->point == LRX_GENERATE) && !t->run) { snprintf(why, n, "%s: no run()", t->id); return 0; }
+    /* the points whose host is not built yet are checked now as they will be used (docs/extensions.md): an extension
+     * that loads today loads the same way when they are offered; until then their tools are listed nowhere */
+    if (t->point == LRX_PADS && (!t->pads || t->pads->size < sizeof(lrx_pad_ops) || !t->pads->pad || !t->pads->colors)) {
+        snprintf(why, n, "%s: a pad mode needs pad() and colors()", t->id); return 0;
+    }
+    if (t->point == LRX_PERFORM && (!t->perform || t->perform->size < sizeof(lrx_perform_ops) || (!t->perform->midi_in && !t->perform->clock))) {
+        snprintf(why, n, "%s: a perform tool needs midi_in() or clock()", t->id); return 0;
+    }
+    if (t->point == LRX_PAGE && (!t->page || t->page->size < sizeof(lrx_page_ops) || !t->page->draw)) {
+        snprintf(why, n, "%s: a page needs draw()", t->id); return 0;
+    }
     if (t->nparams < 0 || t->nparams > XH_MAXP || (t->nparams && !t->params)) { snprintf(why, n, "%s: bad parameter list", t->id); return 0; }
     for (int i = 0; i < t->nparams; i++) {
         const lrx_param *p = &t->params[i];
