@@ -1,0 +1,17 @@
+{
+  "name": "Live Remote",
+  "manufacturer": "TheGreatElemonade",
+  "version": "1.0.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "TT3y",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "file32": "VST/live-remote-arm32.so",
+  "file64": "VST/live-remote-arm64.so",
+  "description": "Starts Live Remote (the MPC as a remote for Ableton Live). Switch Start on; the MPC app comes back when Live Remote exits.",
+  "author": "TheGreatElemonade",
+  "url": "",
+  "license": "GPL-2.0-or-later"
+}

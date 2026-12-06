@@ -1,0 +1,11 @@
+{
+  "pages": [
+    {
+      "name": "LIVE REMOTE",
+      "controls": [
+        "Start"
+      ]
+    }
+  ],
+  "style": { "background": "ff1e1d1e", "accent": "ffffb13b", "text": "ffffffff", "muted": "ff6a6a6c" }
+}

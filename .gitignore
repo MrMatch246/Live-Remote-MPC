@@ -1,0 +1,11 @@
+mpc/build/
+helper/build/
+install/build/
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+install/core/setup
+# the test suites stay local (not part of the repository)
+test/
+helper/test/

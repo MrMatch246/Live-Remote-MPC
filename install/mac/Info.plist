@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.thegreatelemonade.liveremote</string>
+    <key>CFBundleName</key><string>Live Remote</string>
+    <key>CFBundleDisplayName</key><string>Live Remote</string>
+    <key>CFBundleExecutable</key><string>Live Remote</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>LR_VERSION</string>
+    <key>CFBundleVersion</key><string>LR_BUILD_NUMBER</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>NSHumanReadableCopyright</key><string>TheGreatElemonade</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Live Remote connects to your MPC on the local network.</string>
+    <key>NSBonjourServices</key><array><string>_inmusic-device._tcp</string></array>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSSupportsAutomaticTermination</key><true/>
+</dict>
+</plist>

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs zig, the cross compiler for the MPC (armv7, glibc) and for the helper's Windows build: tools/zig cc ...
+# Uses $ZIG if set, else zig on PATH, else the MPC Plugin SDK's private copy (sdk/.sdk-tools/zigenv, the same one
+# sdk/tools/build.py uses), which it installs on first use (pip install ziglang, needs network once).
+set -e
+ZIG_VERSION=0.17.1
+if [ -n "$ZIG" ]; then exec "$ZIG" "$@"; fi
+if command -v zig >/dev/null 2>&1; then exec zig "$@"; fi
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VENV="$ROOT/sdk/.sdk-tools/zigenv"
+[ -f "$ROOT/sdk/tools/build.py" ] || { echo "tools/zig: the SDK submodule is missing: git submodule update --init sdk" >&2; exit 1; }
+if [ ! -x "$VENV/bin/python3" ] || ! "$VENV/bin/python3" -c "import ziglang" 2>/dev/null; then
+    echo "tools/zig: installing zig $ZIG_VERSION into $VENV (one time)" >&2
+    python3 -m venv "$VENV" >&2
+    "$VENV/bin/python3" -m pip install --disable-pip-version-check -q "ziglang==$ZIG_VERSION" >&2
+fi
+exec "$VENV/bin/python3" -m ziglang "$@"

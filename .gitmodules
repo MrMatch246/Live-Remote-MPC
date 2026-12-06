@@ -1,0 +1,12 @@
+[submodule "sdk"]
+	path = sdk
+	url = https://github.com/inmusic-software/mpc-plugin-builder-sdk.git
+[submodule "third_party/link"]
+	path = third_party/link
+	url = https://github.com/Ableton/link.git
+[submodule "third_party/sbc"]
+	path = third_party/sbc
+	url = https://git.kernel.org/pub/scm/bluetooth/sbc.git
+[submodule "third_party/zlib"]
+	path = third_party/zlib
+	url = https://github.com/madler/zlib.git
