@@ -113,9 +113,10 @@ static void cl_tool_ended(int keep) {
     int was_new = ct_new.on;
     ct_new.on = 0; ct_list = 1; ct_dirty = 1;
     if (pr.open) { char e[] = "PRE"; pr_line(e); }   /* Live's notes as they are now (held back while the tool ran) */
-    if (was_new && !keep) {
+    if (was_new && !keep) {   /* (the Notes tab first: - from there leaves the view) */
+        cl_tab_notes();
         if (pr.open) pr_close();
-        if (ui_view_shown(&vw_clip)) ui_back();
+        if (ui_focused_is(&vw_clip)) ui_back();
         return;
     }
     cl_tab_notes();

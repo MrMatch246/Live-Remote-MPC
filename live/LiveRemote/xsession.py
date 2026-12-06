@@ -30,7 +30,8 @@
 import time
 
 SILENT = 4.0      # the MPC silent this long with a session open: it ends by the policy the MPC gave (ask: discard)
-VERIFY = 1.0      # seconds after a cancel's undo in which the clip must be back as it was
+VERIFY = 3.0      # seconds after a cancel's undo in which the clip must be back as it was (Live applies an undo of
+                  # notes or of a new clip a tick or more later: checked every tick until then)
 
 
 def _note_spec(Live, f):
@@ -181,6 +182,7 @@ class XSessions(object):
     def _begin(self, sid, w):
         if self.s is not None and self.s.sid == sid:
             return []
+        self._verify = None   # a new session: the clip is its own from now on
         if self.s is not None:   # an older session the MPC no longer has: it ends by its policy
             out = self._end(self.s, self.s.policy == "apply")
             self._h._send(out)
@@ -333,11 +335,16 @@ class XSessions(object):
                 for k, (label, b, a) in list(e.change.items()):
                     if k in cur and cur[k][1] != a:
                         e.change[k] = (label, b, cur[k][1])   # what Live made of it, so its Undo is recognised
-        if self._verify is not None and now >= self._verify[0]:
-            _t, s = self._verify
-            self._verify = None
+        if self._verify is not None:
+            deadline, s = self._verify
             try:
-                if not self._same_as_before(s):   # Live's undo did not bring it back whole
+                back = self._same_as_before(s)
+            except Exception:  # noqa: BLE001
+                back = False
+            if back or now >= deadline:
+                self._verify = None
+            try:
+                if not back and now >= deadline:   # Live's undo did not bring it back whole
                     self._log("xs: the undo left the clip changed; writing the original back")
                     j = self._h._journal
                     if j is not None:
