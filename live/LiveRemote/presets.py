@@ -17,8 +17,8 @@
 # of a plug-in installed as both: Live's browser relation of the device to each plug-in item (a device loaded in this
 # session), our own loads, else the saved Set (automation.py reads the plug-in's format there).
 #
-# VST2 states (.fxp, .fxb, NKS): a plug-in's VST3 or AU version takes them in one of a few forms (CHUNK_ROUTES), or not
-# at all. The first such pick per plug-in version finds out by loading: the pick, then another preset, in each form;
+# VST2 states (.fxp, .fxb, NKS) and Arturia's own files: a plug-in's VST3 or AU version takes them in one of a few
+# forms (VERIFY), or not at all. The first such pick per plug-in version finds out by loading: the pick, then another preset, in each form;
 # when Live's parameters differ between the two the plug-in took them (an ignored state changes nothing). The other
 # preset is undone again, a form that failed whole; the verdict is kept (preset_checks.json) and such presets of a
 # plug-in that takes none are left out of its list. A plug-in that shows no parameters in Live cannot be checked.
@@ -68,8 +68,11 @@ ITEM_WAIT = 20.0           # seconds Live may take to list a new buffer file
 CHECK_AFTER = 0.6          # the self-test reads the device this long after a load (Live shows the state a tick later)
 MAX_RESULTS = 500
 EXT = {"vst3": ".vstpreset", "au": ".aupreset"}
-CHUNK_ROUTES = {"vst3": ("chunk", "vst2bank"), "au": ("juce", "vstdata")}   # the forms a VST2 state is tried in
-ADAPTERS = ("xj", "vital", "h2p", "alab")   # the per-synth adapters (the helper's lrh_pxj.c, lrh_padapt.c)
+# the kinds of preset a plug-in may or may not take, and the forms they are tried in (checked by loading, _verifying)
+VERIFY = {"chunk": {"vst3": ("chunk", "vst2bank"), "au": ("juce", "vstdata")},   # VST2 states (.fxp, .fxb, NKS)
+          "arturia": {"vst3": ("arturia",)}}                                     # Arturia's own files
+VERIFY_WHAT = {"chunk": "VST2 and NKS presets", "arturia": "presets"}
+ADAPTERS = ("xj", "vital", "h2p", "juxml")   # the per-synth adapters (the helper's lrh_pxj.c, lrh_padapt.c)
 FMT_BIT = {"vst3": 1, "au": 2}
 
 
@@ -134,9 +137,9 @@ class Tree(object):
     """one plug-in's presets for one format, as the MPC's browser shows them: roots (its top folders, then Authors and
     Tags), folders, presets. A listing's children: ("f", name, node) or ("p", name, entry index)."""
 
-    def __init__(self, folders, entries, fmt, chunks=True):
+    def __init__(self, folders, entries, fmt, off=()):
         bit = FMT_BIT[fmt]
-        self.entries = [e for e in entries if e.fmts & bit and (chunks or e.kind != "chunk")]
+        self.entries = [e for e in entries if e.fmts & bit and e.kind not in off]   # (kinds the plug-in does not take)
         self.dirs = {0: []}
         self.items = {0: []}
         self.fname = {0: ""}
@@ -350,25 +353,25 @@ class PluginPresets(object):
             mt = os.path.getmtime(path)
         except OSError:
             return None
-        chunks = not self._chunk_off(plugin, fmt)
+        off = tuple(k for k in VERIFY if self._kind_off(plugin, fmt, k))
         hit = self._trees.get((plugin.key, fmt))
-        if hit and hit[0] == (mt, chunks):
+        if hit and hit[0] == (mt, off):
             return hit[1]
         try:
             folders, entries = read_presets(path)
         except (OSError, ValueError) as e:
             self._log("presets: %s: %r" % (plugin.key, e))
             return None
-        t = Tree(folders, entries, fmt, chunks)
-        self._trees[(plugin.key, fmt)] = ((mt, chunks), t)
+        t = Tree(folders, entries, fmt, off)
+        self._trees[(plugin.key, fmt)] = ((mt, off), t)
         return t
 
-    # ---- VST2 states (fxp, fxb, NKS): which form this plug-in takes, found out once per version ----
-    def _chunk_key(self, p, fmt):
-        return self._check_key(p, fmt) + "/chunk"
+    # ---- presets a plug-in may or may not take (VERIFY): which form it takes, found out once per version ----
+    def _kind_key(self, p, fmt, kind):
+        return self._check_key(p, fmt) + "/" + kind
 
-    def _chunk_off(self, p, fmt):
-        v = self._checks.get(self._chunk_key(p, fmt))
+    def _kind_off(self, p, fmt, kind):
+        v = self._checks.get(self._kind_key(p, fmt, kind))
         return bool(v) and not v.startswith("route:")
 
     # ---- the device: its plug-in, its format ----
@@ -465,10 +468,11 @@ class PluginPresets(object):
         check = self._checks.get(self._check_key(p, fmt))
         if check and check != "ok":
             return "off", p, fmt, check
-        if self._chunk_off(p, fmt):   # its VST2 states do not load: off when it has nothing else
+        off = [k for k in VERIFY if self._kind_off(p, fmt, k)]
+        if off:   # presets that do not load into it: off when it has nothing else
             t = self.tree(p, fmt)
             if t is not None and not t.entries:
-                return "off", p, fmt, self._checks.get(self._chunk_key(p, fmt))
+                return "off", p, fmt, self._checks.get(self._kind_key(p, fmt, off[0]))
         return "ok", p, fmt, ""
 
     @staticmethod
@@ -665,10 +669,13 @@ class PluginPresets(object):
         """a pick's route: the file as it is, its adapter's, Live's parameters, or for a VST2 state the form this
         plug-in takes (found out by loading the first time: _verifying)"""
         e, p, fmt = pick["entry"], pick["plugin"], pick["fmt"]
-        if e.kind != "chunk":
+        if e.kind not in VERIFY:
             pick["route"] = e.kind
             return self._start(pick)
-        v = self._checks.get(self._chunk_key(p, fmt), "")
+        if fmt not in VERIFY[e.kind]:
+            self._out.append("BRT\tNot for the %s version" % {"vst3": "VST3", "au": "AU"}[fmt])
+            return
+        v = self._checks.get(self._kind_key(p, fmt, e.kind), "")
         if v.startswith("route:"):
             pick["route"] = v[6:]
             return self._start(pick)
@@ -684,13 +691,13 @@ class PluginPresets(object):
                              " in Live)" % _clean(p.name(fmt)))
             return
         t = pick["tree"]
-        others = [k for k, x in enumerate(t.entries) if x.kind == "chunk" and k != pick["i"]]
+        others = [k for k, x in enumerate(t.entries) if x.kind == e.kind and k != pick["i"]]
         if not others:
             self._out.append("BRT\t%s: one preset only, it cannot be checked" % _clean(p.name(fmt)))
             return
         far = [k for k in others if t.entries[k].folder != e.folder] or others   # unlike it, from another folder
         q = dict(pick, i=far[0], entry=t.entries[far[0]])
-        self._verify = self._verifying(pick, q, CHUNK_ROUTES[fmt], self._chunk_key(p, fmt))
+        self._verify = self._verifying(pick, q, VERIFY[e.kind][fmt], self._kind_key(p, fmt, e.kind), VERIFY_WHAT[e.kind])
         self._verify_wait = 0.0
         self._out.append("BRT\tChecking how %s takes its presets" % _clean(p.name(fmt)))
         self._verify_tick(self._clock())
@@ -701,7 +708,7 @@ class PluginPresets(object):
         except Exception:  # noqa: BLE001
             return None
 
-    def _verifying(self, pick, other, routes, key):
+    def _verifying(self, pick, other, routes, key, what):
         """each form in turn: the pick, then another preset; they differ in Live's parameters when the plug-in took
         both (an ignored state changes nothing, or leaves both alike). The other preset is undone again; a form that
         failed is undone whole. The verdict is kept for this plug-in version."""
@@ -727,8 +734,8 @@ class PluginPresets(object):
                     return
             self._undo_quiet()   # this form: undone
             yield ("wait", 0.3)
-        msg = "%s %s: its VST2 presets do not load into the %s version" % (_clean(p.name(fmt)), p.version(fmt) or "",
-                                                                            {"vst3": "VST3", "au": "AU"}[fmt])
+        msg = "%s %s: its %s do not load into the %s version" % (_clean(p.name(fmt)), p.version(fmt) or "", what,
+                                                                  {"vst3": "VST3", "au": "AU"}[fmt])
         self._checks[key] = msg
         self._write_json(self._checks_file, self._checks)
         self._log("presets: %s" % msg)

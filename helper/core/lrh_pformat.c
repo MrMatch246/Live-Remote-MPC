@@ -194,10 +194,10 @@ static void xml_esc(struct pp_buf *o, const char *s) {
         else if (*s == '"') put_s(o, "&quot;"); else if ((unsigned char)*s >= 32) pp_put(o, s, 1);
     }
 }
-void pp_info_xml(struct pp_buf *o, const char *plugin, const char *vendor) {   /* the preset file's meta info */
+void pp_info_xml(struct pp_buf *o, const char *plugin, const char *vendor, const char *category) {   /* the meta info */
     o->n = 0;
     put_s(o, "<?xml version=\"1.0\" encoding=\"utf-8\"?><MetaInfo>");
-    const char *k[4] = {"MediaType", "PlugInCategory", "PlugInName", "PlugInVendor"}, *v[4] = {"VstPreset", "Instrument|Synth", plugin, vendor};
+    const char *k[4] = {"MediaType", "PlugInCategory", "PlugInName", "PlugInVendor"}, *v[4] = {"VstPreset", category, plugin, vendor};
     for (int i = 0; i < 4; i++) {
         if (!v[i] || !v[i][0]) continue;
         put_s(o, "<Attribute id=\""); put_s(o, k[i]); put_s(o, "\" value=\""); xml_esc(o, v[i]);

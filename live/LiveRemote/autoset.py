@@ -312,10 +312,10 @@ def lras_path(path, st, cache=CACHE):
 
 
 def lras_tracks(text):
-    """lrhelper's reading (helper/core/lrh_autoset.c, "LRAS 2") as read_set's tracks, one track at a time (the
+    """lrhelper's reading (helper/core/lrh_autoset.c, "LRAS 3") as read_set's tracks, one track at a time (the
     script takes a few per tick); raises ValueError for a file that is not whole"""
     lines = text.split("\n")
-    if not lines or lines[0] != "LRAS 2" or "END" not in lines[-3:]:   # 1: without the plug-ins' ranges (wrong)
+    if not lines or lines[0] != "LRAS 3" or "END" not in lines[-3:]:   # 1, 2: without the plug-ins' ranges, formats
         raise ValueError("not a whole LRAS file")
     track, devs, chains = None, {}, {}
 

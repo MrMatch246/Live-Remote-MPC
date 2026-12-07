@@ -7,7 +7,7 @@
  * SCM_RIGHTS: a helper may not open files in Documents without the user's permission, Live has it), elsewhere over
  * localhost 47830 (the path is opened here). The Set is inflated (zlib) and scanned once; what the
  * script needs is written to <out>.tmp, then renamed to <out> (the script waits for that name):
- *   LRAS 2   (the script refuses LRAS 1, which has no plug-in ranges)
+ *   LRAS 3   (the script refuses LRAS 1 and 2, which have no plug-in ranges / no plug-in formats)
  *   T <kind t|r|m>\t<name>                          a track (Live's order: tracks, returns, the main track)
  *   M <key>\t<hash>\t<f|s>\t<events>                its mixer's automated parameter; key vol | pan | tempo | send:<k>
  *   D <device id>\t<chain id | -1>\t<class>[\t<format>]   a device on the track (-1) or in a rack's chain; ids count per
@@ -182,7 +182,7 @@ static int as_scan(const char *x, size_t len, struct as_out *o) {
     int pn_max = 0, pn_has[2] = {0, 0}; double pn_rng[2] = {0, 0};   /* a Max one; its saved range (lo, hi) */
     struct as_attr at[12];
     const char *p = x, *end = x + len;
-    out_str(o, "LRAS 2\n");
+    out_str(o, "LRAS 3\n");
     while (p < end) {
         const char *lt = memchr(p, '<', (size_t)(end - p));
         if (!lt) break;

@@ -11,7 +11,9 @@
  *     plug-in's VST2 id or name in them. Their chunk is a VST2 state ("chunk": which form the VST3 or AU version takes
  *     is found out by loading, presets.py); parameter programs ("params") are set through Live's parameters
  * and the per-synth adapters (FAMS: lrh_pxj.c, lrh_padapt.c) for synths whose own files hold the state plainly:
- *   XferJson (Xfer Records), .vital (Vital), .h2p (u-he Diva), Analog Lab presets (Arturia)
+ *   XferJson (Xfer Records), .vital (Vital), .h2p (u-he Diva), Valhalla's .vpreset (XML: the plug-in's state is the
+ *   same XML in binary-XML form, by the plug-in it names); and Arturia's preset files (each plug-in's folder under
+ *   /Library/Arturia/Presets: the file is the plug-in's state), checked by loading like VST2 states
  * Plug-ins are named as Live names them: VST3 and VST2 from Live's own plug-in list (PluginScanDb.txt in the newest
  * Live preferences folder: class id, name, vendor, version, a VST2's id), Audio Units from their components'
  * Info.plist. A file's plug-in: its VST3 class id, its AU codes, or for a VST2 id the VST3 version of the plug-in (the
@@ -23,14 +25,15 @@
  *                 P <key> <VST3 name> <AU name> <vendor> <class id|-> <AU codes, hex|-> <VST2 0|1> <presets> <VST3 version> <AU version>
  *   <key>.txt     "LRPI 1 <key> <presets>", then F <id> <parent> <name> (folders, parents first; 0 is the top) and
  *                 E <folder> <formats: 1 VST3, 2 AU> <kind> <name> <author> <tags> <description> <path>, sorted;
- *                 kind: file, chunk, params, or an adapter's (xj, vital, h2p, alab)
+ *                 kind: file, chunk, params, arturia, or an adapter's (xj, vital, h2p, juxml)
  *   conv/<seq>.vstpreset | conv/<seq>.aupreset, then conv/<seq>.ok ("ok", then "expect <parameter> <value 0..1>"
  *                 lines: what Live should show once the plug-in has the state; for params "param <index> <value>")
  *                 or conv/<seq>.err (the reason)
  * Requests (localhost 47830, the waveform port):
  *   ppconv <seq>\t<key>\t<vst3|au>\t<route>\t<path>   make the preset file for this entry of the index (one at a
  *                 time); route: file, the adapter's, chunk (the chunk as the component state), vst2bank (the chunk in
- *                 a VST2 bank after "VstW"), juce / vstdata (the AU class info key), params
+ *                 a VST2 bank after "VstW"), juce / vstdata (the AU class info key), params, arturia (the file),
+ *                 juxml (a .vpreset in binary-XML form: in a VST2 bank, or the AU's "jucePluginState")
  *   ppscan        look for changes now (the MPC opened a preset list)
  * The folders are looked at every PP_CHECK seconds (each folder's time stamp, the NKS database's); a change reads them
  * again, a file's metadata kept by its size and time. Every conversion is checked before it is handed over: a file
@@ -44,7 +47,7 @@
 #define PP_MAX_FILE (64 << 20)
 #define PP_HEAD 16384
 
-enum { PK_VST3 = 1, PK_AU, PK_FXP, PK_NKS, PK_XJ, PK_VITAL, PK_H2P, PK_ALAB };
+enum { PK_VST3 = 1, PK_AU, PK_FXP, PK_NKS, PK_XJ, PK_VITAL, PK_H2P, PK_ALAB, PK_VPRESET };
 #define B(k) (1 << (k))
 static const struct fam {   /* the adapters */
     const char *key; int kind; const char *route;
@@ -54,22 +57,22 @@ static const struct fam {   /* the adapters */
     {"xfer-json", PK_XJ, "xj", "56534558667350736572756D20320000", "aumuXf2XXFER", NULL, 3},
     {"vital", PK_VITAL, "vital", "56535456697461766974616C00000000", "aumuVitaTyte", "Vita", 3},
     {"uhe-diva", PK_H2P, "h2p", "D39D5B69D6AF42FA1234567844695661", NULL, NULL, 1},
-    {"arturia-alab", PK_ALAB, "alab", "4172747541564953416C617650726F63", NULL, NULL, 1},
 };
 #define NFAMS (int)(sizeof FAMS / sizeof FAMS[0])
 static const struct root { const char *path; int kinds; int strip; } ROOTS[] = {   /* strip: leading folders not shown */
-    {"/Library/Audio/Presets", B(PK_VST3) | B(PK_AU) | B(PK_FXP) | B(PK_NKS), 2},
-    {"~/Library/Audio/Presets", B(PK_VST3) | B(PK_AU) | B(PK_FXP) | B(PK_NKS), 2},
+    {"/Library/Audio/Presets", B(PK_VST3) | B(PK_AU) | B(PK_FXP) | B(PK_NKS) | B(PK_VPRESET), 2},
+    {"~/Library/Audio/Presets", B(PK_VST3) | B(PK_AU) | B(PK_FXP) | B(PK_NKS) | B(PK_VPRESET), 2},
+    {"/Library/Application Support/Valhalla DSP, LLC", B(PK_VPRESET), 1},
     {"@nexus", B(PK_FXP), 0},                                   /* the library folder the plug-in's settings name */
     {"/Library/Audio/Presets/Xfer Records/*/Presets", B(PK_XJ), 0},
     {"~/Library/Audio/Presets/Xfer Records/*/Presets", B(PK_XJ), 0},
     {"@vital", B(PK_VITAL), 0},
     {"/Library/Audio/Presets/u-he/Diva", B(PK_H2P), 0},
     {"~/Library/Audio/Presets/u-he/Diva", B(PK_H2P), 0},
-    {"/Library/Arturia/Presets/Analog Lab V", B(PK_ALAB), 0},
+    {"/Library/Arturia/Presets/*", B(PK_ALAB), 0},             /* one folder per plug-in, named as the plug-in */
 };
 #define NROOTS (int)(sizeof ROOTS / sizeof ROOTS[0])
-static const char *const KIND_NAME[] = {"", "file", "file", "chunk", "chunk", "xj", "vital", "h2p", "alab"};
+static const char *const KIND_NAME[] = {"", "file", "file", "chunk", "chunk", "xj", "vital", "h2p", "arturia", "juxml"};
 
 /* ---- the index ---- */
 struct ent {
@@ -80,10 +83,10 @@ struct ent {
 };
 struct plug {
     char key[48], name3[96], nameau[96], vendor[96], cid[33], au[13], ver3[32], verau[32];
-    int vst2, fam;   /* fam: FAMS index, -1 generic */
+    int vst2, fam, fx;   /* fam: FAMS index, -1 generic; fx: an effect */
     struct ent **e; int n, cap;
 };
-struct live_plug { char fmt; char cid[33]; char name[96], vendor[96], version[32]; };
+struct live_plug { char fmt; char cid[33]; char name[96], vendor[96], version[32]; int fx; };   /* fx: an effect */
 struct au_comp { char codes[13]; char name[96], vendor[96], version[32]; };
 static struct {
     plat_lock *lk;
@@ -179,6 +182,7 @@ static void read_live_plugins(void) {
         char *f[16]; int k = csv_split(l, f, 16);
         if (k < 6) continue;
         struct live_plug p; memset(&p, 0, sizeof p);
+        p.fx = strstr(f[2], ":audiofx:") != NULL || strstr(f[2], ":midifx:") != NULL;
         if (!strncmp(f[2], "device:vst3:", 12)) {
             const char *c = strrchr(f[2], ':') + 1; int j = 0;
             for (; *c && j < 32; c++) if (*c != '-') p.cid[j++] = (char)(*c >= 'a' && *c <= 'f' ? *c - 32 : *c);
@@ -329,6 +333,7 @@ static int kind_of(const char *fname, int kinds) {   /* what a file can be, by i
     if (ends_with(fname, ".h2p")) return kinds & B(PK_H2P) ? PK_H2P : 0;
     if (ends_with(fname, ".vstpreset")) return kinds & B(PK_VST3) ? PK_VST3 : 0;
     if (ends_with(fname, ".aupreset")) return kinds & B(PK_AU) ? PK_AU : 0;
+    if (ends_with(fname, ".vpreset")) return kinds & B(PK_VPRESET) ? PK_VPRESET : 0;
     if (kinds & B(PK_XJ)) return PK_XJ;
     if ((kinds & B(PK_ALAB)) && !strchr(fname, '.')) return PK_ALAB;
     return 0;
@@ -377,10 +382,13 @@ static int read_entry(const char *path, const char *fname, int kinds, struct ent
     case PK_H2P:
         if (!pp_h2p_meta((const char *)h, n, author, sizeof author, tags, sizeof tags, desc, sizeof desc)) { fam = fam_of(kind); ok = 0; }
         break;
-    case PK_ALAB:
+    case PK_ALAB:   /* (its plug-in: the folder it is under, walk_root) */
         if (!pp_alab_meta((const char *)h, n, name, sizeof name, bank, sizeof bank, author, sizeof author, tags, sizeof tags, desc, sizeof desc)) {
-            fam = fam_of(kind); ok = 0; bank[0] = 0;
+            ok = 0; bank[0] = 0;
         }
+        break;
+    case PK_VPRESET:
+        if (!pp_vpreset_meta((const char *)h, n, pname, sizeof pname, name, sizeof name)) ok = 0;
         break;
     case PK_VST3:
         if (n >= 48 && !memcmp(h, "VST3", 4)) {
@@ -402,7 +410,7 @@ static int read_entry(const char *path, const char *fname, int kinds, struct ent
     }
     clean(name); clean(author); clean(tags); clean(desc); clean(pname);
     e->kind = kind; e->fam = fam; e->params = params;
-    e->fmts = fam >= 0 ? FAMS[fam].fmts : kind == PK_VST3 ? 1 : kind == PK_AU ? 2 : 3;
+    e->fmts = fam >= 0 ? FAMS[fam].fmts : kind == PK_VST3 || kind == PK_ALAB ? 1 : kind == PK_AU ? 2 : 3;
     e->name = dupstr(name); e->author = dupstr(author); e->tags = dupstr(tags); e->desc = dupstr(desc); e->pname = dupstr(pname);
     e->rel = bank[0] ? dupstr(bank) : NULL;   /* (an NKS bank chain: the folders shown) */
     return 0;
@@ -450,14 +458,17 @@ static void for_roots(void (*fn)(const char *dir, const struct root *r, void *ar
         if (!strcmp(ROOTS[i].path, "@vital")) vital_root(p, sizeof p);
         else if (!strcmp(ROOTS[i].path, "@nexus")) { nexus_root(p, sizeof p); if (!p[0]) continue; }
         else expand(ROOTS[i].path, p, sizeof p);
+        size_t pl = strlen(p);
+        if (pl > 2 && !strcmp(p + pl - 2, "/*")) strcat(p, "/");   /* a last "*": every folder there */
         char *star = strstr(p, "/*/");
         if (!star) { fn(p, &ROOTS[i], arg); continue; }
         *star = 0;
+        if (skip_asking && plat_asks_permission(p)) continue;   /* (listing it would already ask) */
         plat_dir *d = plat_dir_open(p);
         const char *nm; int isd, isl;
         while (d && (nm = plat_dir_next(d, &isd, &isl))) {
             if (!isd || isl || nm[0] == '.') continue;
-            char q[2048]; snprintf(q, sizeof q, "%s/%s/%s", p, nm, star + 3);
+            char q[2048]; snprintf(q, sizeof q, "%s/%s%s%s", p, nm, star[3] ? "/" : "", star + 3);
             fn(q, &ROOTS[i], arg);
         }
         plat_dir_close(d);
@@ -466,7 +477,12 @@ static void for_roots(void (*fn)(const char *dir, const struct root *r, void *ar
 struct walk_arg { const struct prev *pv; struct ents out; uint32_t sig; };
 static void walk_root(const char *dir, const struct root *r, void *arg) {
     struct walk_arg *a = arg;
+    int first = a->out.n;
     walk(dir, "", r->kinds, r->strip, 0, a->pv, &a->out, &a->sig);
+    if (r->kinds & B(PK_ALAB)) {   /* Arturia's: the plug-in is the folder's name */
+        const char *nm = strrchr(dir, '/') ? strrchr(dir, '/') + 1 : dir;
+        for (int i = first; i < a->out.n; i++) if (a->out.e[i].kind == PK_ALAB) { free(a->out.e[i].pname); a->out.e[i].pname = dupstr(nm); }
+    }
 }
 /* the NKS database's presets: files, not folders (it lists them; their folders hold the instruments' samples too) */
 static void nks_file(const char *path, int is_dir, void *arg) {
@@ -526,6 +542,7 @@ static void plug_identity(struct plug *p, const char *cid, const char *au) {
         if (l) {
             snprintf(p->name3, sizeof p->name3, "%s", l->name); snprintf(p->vendor, sizeof p->vendor, "%s", l->vendor);
             snprintf(p->ver3, sizeof p->ver3, "%s", l->version);
+            p->fx = l->fx;
             for (int i = 0; i < ix.nlp; i++) if (ix.lp[i].fmt == '2' && !strcmp(ix.lp[i].name, l->name)) p->vst2 = 1;
             if (!au || !au[0]) {   /* the Audio Unit of the same plug-in */
                 const struct au_comp *c = au_by_name(l->name);
@@ -597,12 +614,24 @@ static void group(void) {
                 p = plug_for(key);
                 if (p && !p->au[0]) plug_identity(p, NULL, e->id);
             }
+        } else if (e->kind == PK_ALAB || e->kind == PK_VPRESET) {   /* the plug-in they name */
+            const struct live_plug *l = live_by_name(e->pname);
+            if (l) p = plug_of_cid(l->cid);
         } else {   /* a VST2 state (fxp, NKS); a plug-in with an adapter has its own library (not the same twice) */
             const struct live_plug *l = strlen(e->id) == 32 ? live_by_cid(e->id) : live_by_vst2(e->id, e->pname);
             if (l) p = plug_of_cid(l->cid);
             if (p && p->fam >= 0) p = NULL;
         }
         if (p) plug_add(p, e);
+    }
+    for (int i = 0; i < ix.np; i++) {   /* a plug-in with its vendor's own files: not its NKS and VST2 copies too */
+        struct plug *p = &ix.p[i];
+        int own = 0;
+        for (int k = 0; k < p->n && !own; k++) own = p->e[k]->kind == PK_ALAB;
+        if (!own) continue;
+        int m = 0;
+        for (int k = 0; k < p->n; k++) if (p->e[k]->kind != PK_NKS && p->e[k]->kind != PK_FXP) p->e[m++] = p->e[k];
+        p->n = m;
     }
     for (int i = 0; i < ix.np; i++) qsort(ix.p[i].e, (size_t)ix.p[i].n, sizeof *ix.p[i].e, ent_order);
 }
@@ -657,7 +686,7 @@ static void write_plug(const struct plug *p) {
     for (int i = 0; ids && i < p->n; i++) {
         const struct ent *e = p->e[i];
         int fmts = e->fmts;
-        if (e->kind == PK_FXP || e->kind == PK_NKS) fmts = (p->cid[0] ? 1 : 0) | (p->au[0] ? 2 : 0);   /* (tried by loading) */
+        if (e->kind == PK_FXP || e->kind == PK_NKS || e->kind == PK_VPRESET) fmts = (p->cid[0] ? 1 : 0) | (p->au[0] ? 2 : 0);   /* (tried by loading) */
         fprintf(f, "E\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", ids[i], fmts, e->params ? "params" : KIND_NAME[e->kind], e->name,
                 e->author, e->tags, e->desc, e->path);
     }
@@ -775,7 +804,7 @@ static int convert(const struct job *j, const struct plug *p, const struct ent *
     const char *fname = strrchr(e->path, '/') ? strrchr(e->path, '/') + 1 : e->path;
     const char *rt = j->route;
     int r = -1;
-    pp_info_xml(&info, plugin, p->vendor);
+    pp_info_xml(&info, plugin, p->vendor, p->fx ? "Fx" : "Instrument");   /* (Live files the preset by it) */
     if ((j->au && (!(e->fmts & 2) || !p->au[0])) || (!j->au && (!(e->fmts & 1) || !p->cid[0]))) snprintf(err, nerr, "Not for this format");
     else if (!strcmp(rt, "file")) {
         if (e->kind != (j->au ? PK_AU : PK_VST3)) snprintf(err, nerr, "Not for this format");
@@ -825,9 +854,15 @@ static int convert(const struct job *j, const struct plug *p, const struct ent *
     } else if (!strcmp(rt, "h2p") && e->kind == PK_H2P) {
         if (pp_h2p_state(fname, b, n, &s1) || pp_h2p_check(s1.b, s1.n)) snprintf(err, nerr, "The preset could not be read");
         else r = pp_vstpreset(&o, p->cid, s1.b, s1.n, s1.b, s1.n, (const char *)info.b);
-    } else if (!strcmp(rt, "alab") && e->kind == PK_ALAB) {
+    } else if (!strcmp(rt, "arturia") && e->kind == PK_ALAB) {
         if (pp_alab_check(b, n)) snprintf(err, nerr, "The preset could not be read");
         else r = pp_vstpreset(&o, p->cid, b, n, b, n, (const char *)info.b);
+    } else if (!strcmp(rt, "juxml") && e->kind == PK_VPRESET) {
+        char magic[5] = "????";   /* the VST2 id inside a VST2-compatible class id ("VST" + id + name) */
+        if (!ci_cmp(p->cid, "565354", 6)) for (int c = 0; c < 4; c++) { unsigned v; sscanf(p->cid + 6 + 2 * c, "%2x", &v); magic[c] = (char)v; }
+        if (pp_vpreset_blob(b, n, &s1)) snprintf(err, nerr, "The preset could not be read");
+        else if (j->au) { const char *keys[1] = {"jucePluginState"}; r = pp_aupreset(&o, p->au, e->name, keys, &s1, 1); }
+        else r = pp_vst2_bank_state(s1.b, s1.n, magic, 0, &s2) || pp_vstpreset(&o, p->cid, s2.b, s2.n, "", 0, (const char *)info.b);
     } else snprintf(err, nerr, "Not this preset's kind");
     if (!r && !j->au && strcmp(rt, "params")) {   /* the file as Live reads it */
         char cid[33]; const uint8_t *c, *t; size_t nc, nt;

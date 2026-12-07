@@ -4,8 +4,10 @@
  *     "VstW" block, then the plug-in's own trailer (an empty private-data block and its marker); its AU state: the
  *     class info's "jucePluginState"
  *   .h2p (u-he Diva: text): the plug-in's state is the same text after a "#pgm=<file name>" line (VST3 only)
- *   Analog Lab presets (Arturia: files without extension, a text archive "22 serialization::archive ..."): the
- *     plug-in's state is the file itself (VST3 only)
+ *   Arturia's presets (files without extension, a text archive "22 serialization::archive ...", in a folder per
+ *     plug-in): the plug-in's state is the file itself (VST3)
+ *   Valhalla's .vpreset (XML, its root element named as the plug-in): the plug-in's state is the same XML in JUCE's
+ *     binary-XML form ("VC2!", the length, the text and a NUL)
  * Each reads its metadata for the index and checks what it makes. Remove one: its functions here, its line in
  * lrh_presets.c's FAMS and ROOTS, its declarations in lrh.h. */
 #include "lrh.h"
@@ -104,7 +106,7 @@ int pp_h2p_check(const uint8_t *b, size_t n) {
     return n > 16 && !memcmp(b, "#pgm=", 5) && pp_memmem(b, n, "#AM=", 4) && pp_memmem(b, n, "#cm=", 4) ? 0 : -1;
 }
 
-/* ---- Analog Lab presets: a text archive, length-prefixed strings ("<length> <text>") after its header ---- */
+/* ---- Arturia presets: a text archive, length-prefixed strings ("<length> <text>") after its header ---- */
 static const char ALAB_MAGIC[] = "22 serialization::archive ";
 /* the next length-prefixed string after p, NULL when the text does not hold one there */
 static const char *al_str(const char *p, const char *e, char *out, size_t no) {
@@ -150,4 +152,33 @@ int pp_alab_meta(const char *t, size_t n, char *name, size_t nn, char *bank, siz
 int pp_alab_check(const uint8_t *b, size_t n) {
     char name[128], bank[128], a[64], t[64], d[64];
     return pp_alab_meta((const char *)b, n, name, sizeof name, bank, sizeof bank, a, sizeof a, t, sizeof t, d, sizeof d) || !name[0] ? -1 : 0;
+}
+
+/* ---- Valhalla .vpreset ---- */
+int pp_vpreset_meta(const char *t, size_t n, char *plugin, size_t np, char *name, size_t nn) {
+    const char *p = t, *e = t + n;
+    if (np) plugin[0] = 0;
+    if (nn) name[0] = 0;
+    while (p < e && (p = memchr(p, '<', (size_t)(e - p))) && p + 1 < e && (p[1] == '?' || p[1] == '!')) p++;
+    if (!p || p + 1 >= e) return -1;
+    size_t k = 0;
+    for (p++; p < e && k + 1 < np && (*p == '_' || *p == '-' || (*p >= '0' && *p <= '9') || ((*p | 32) >= 'a' && (*p | 32) <= 'z')); p++) plugin[k++] = *p;
+    plugin[k] = 0;
+    const char *a = pp_memmem(p, (size_t)(e - p), "presetName=\"", 12);
+    if (a) {
+        a += 12;
+        const char *q = memchr(a, '"', (size_t)(e - a));
+        size_t l = q ? (size_t)(q - a) : 0;
+        if (l >= nn) l = nn - 1;
+        memcpy(name, a, l); name[l] = 0;
+    }
+    return k ? 0 : -1;
+}
+int pp_vpreset_blob(const uint8_t *b, size_t n, struct pp_buf *o) {   /* JUCE's binary-XML form of the document */
+    char pl[64], nm[16];
+    while (n && (b[n - 1] == 0 || b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' ')) n--;
+    if (pp_vpreset_meta((const char *)b, n, pl, sizeof pl, nm, sizeof nm) || n > 0x7FFFFFF0u) return -1;
+    uint8_t h[8] = {'V', 'C', '2', '!', (uint8_t)(n + 1), (uint8_t)((n + 1) >> 8), (uint8_t)((n + 1) >> 16), (uint8_t)((n + 1) >> 24)};
+    o->n = 0;
+    return pp_put(o, h, 8) || pp_put(o, b, n) || pp_put(o, "", 1) ? -1 : 0;
 }

@@ -875,7 +875,7 @@ static const char *const brw_pp_help[] = {
     "#Formats", "",
     "VST3, Audio Unit", "their presets; VST2 programs and banks (.fxp, .fxb) and NKS presets where the plug-in takes them",
     "Checked once", "the first VST2 or NKS preset of a plug-in version: how the plug-in takes them (a moment)",
-    "A few synths", "their own files: XferJson, .vital, .h2p (VST3), Analog Lab",
+    "Own formats", "Serum 2, Vital, Diva (VST3), Valhalla; Arturia's files (checked once like VST2 presets)",
     "VST2", "not possible in Live: use the VST3 or AU version of the plug-in",
     NULL};
 static const char *const *brw_help_now(void) { return br.pp ? brw_pp_help : brw_help; }

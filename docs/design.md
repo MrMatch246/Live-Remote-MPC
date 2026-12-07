@@ -234,8 +234,8 @@ headless inside Live (see the README). The gold frame marks the four columns the
   one undo step "<track>: Preset <name>"; the device row and the message line name the preset the device has (Live
   cannot show it). Sources: VST3 and Audio Unit presets; VST2 programs and banks (.fxp, .fxb) and NKS presets, by
   the plug-in's id in them, where its VST3 or AU version takes them (found out once per plug-in version by loading
-  two of them and comparing Live's parameters; a plug-in that shows no parameters cannot be checked); and a few
-  synths' own preset files. The helper indexes them on the Mac; a preset is loaded through one preset file per
+  two of them and comparing Live's parameters; a plug-in that shows no parameters cannot be checked); the own files of
+  Serum 2, Vital, Diva and Valhalla; Arturia's preset files (checked the same way). The helper indexes them on the Mac; a preset is loaded through one preset file per
   plug-in in the User Library (Live Remote/Plug-in Presets), which Live reads at each load and never applies by
   itself. A VST2 device cannot take presets in Live: the page says which version is needed; a plug-in whose presets
   failed their check says so too.

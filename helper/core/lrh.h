@@ -94,7 +94,7 @@ int pp_json_str(const char *j, size_t n, const char *key, char *out, size_t no);
 int pp_json_strs(const char *j, size_t n, const char *key, char *out, size_t no);
 int pp_vstpreset(struct pp_buf *o, const char *cid, const void *comp, size_t nc, const void *cont, size_t nt, const char *info);
 int pp_vstpreset_read(const uint8_t *b, size_t n, char cid[33], const uint8_t **comp, size_t *nc, const uint8_t **cont, size_t *nt);
-void pp_info_xml(struct pp_buf *o, const char *plugin, const char *vendor);
+void pp_info_xml(struct pp_buf *o, const char *plugin, const char *vendor, const char *category);
 int pp_aupreset(struct pp_buf *o, const char *codes, const char *name, const char *const *keys, const struct pp_buf *vals, int n);
 int pp_aupreset_codes(const char *xml, char codes[13]);
 struct pp_vst2 { char magic[5], kind, name[29]; uint32_t version, nparams; const uint8_t *chunk, *params; size_t nchunk; };
@@ -119,6 +119,8 @@ int pp_h2p_state(const char *file_name, const uint8_t *t, size_t n, struct pp_bu
 int pp_h2p_check(const uint8_t *b, size_t n);
 int pp_alab_meta(const char *t, size_t n, char *name, size_t nn, char *bank, size_t nb, char *author, size_t na, char *tags, size_t nt, char *desc, size_t nd);
 int pp_alab_check(const uint8_t *b, size_t n);
+int pp_vpreset_meta(const char *t, size_t n, char *plugin, size_t np, char *name, size_t nn);
+int pp_vpreset_blob(const uint8_t *b, size_t n, struct pp_buf *o);
 /* Zstandard frames (lrh_zstd.c) */
 int lrh_zstd_decode(const uint8_t *b, size_t n, uint8_t **out, size_t *nout);   /* 0 = *out (malloc) holds the content */
 int lrh_zstd_store(const uint8_t *b, size_t n, uint8_t **out, size_t *nout);    /* a frame of raw blocks */
