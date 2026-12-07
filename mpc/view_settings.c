@@ -66,6 +66,10 @@ static struct {
     struct { int x, y, w, h, row, d; } hit[32]; int nhit;   /* arrows, switches and rows, from the last draw */
 } settings_st = {0, 0, 0, {0}, 0, {{0}}, 0};
 
+/* a plug-in's presets (view_browser.c): Auto Load, the preset the cursor rests on loads; off, a preset loads on a press
+ * only (a sound changed in the plug-in is not overwritten by walking the list, a heavy plug-in does not load at each step) */
+static int pp_autoload = 0;
+
 static void settings_save(void) {
 #ifdef LR_HOST
     return;
@@ -73,8 +77,8 @@ static void settings_save(void) {
     FILE *f = fopen("/data/liveremote/settings.conf", "w");
     if (f) {
         fprintf(f, "colour %.2f\npad_layout %d\npad_chromatic %d\nkey_view %d\nkey_link %d\npad_colours %d\nrepeat_rate %d\n"
-                "follow_live %d\nconfirm_delete %d\ntool_leave %d\n", gamma_now, pads_layout, pads_chrom, pr_keyv, key_link, pads_scheme,
-                pads_repeat_rate, follow_live, ui_confirm_on, xs_leave_policy);
+                "follow_live %d\nconfirm_delete %d\ntool_leave %d\npreset_autoload %d\n", gamma_now, pads_layout, pads_chrom, pr_keyv,
+                key_link, pads_scheme, pads_repeat_rate, follow_live, ui_confirm_on, xs_leave_policy, pp_autoload);
         fclose(f);
     }
 }
@@ -98,6 +102,7 @@ static void settings_load(void) {   /* at start (ui_init): LR_GAMMA still wins, 
         else if (!strcmp(k, "follow_live")) follow_live = !!(int)v;
         else if (!strcmp(k, "confirm_delete")) ui_confirm_on = !!(int)v;
         else if (!strcmp(k, "tool_leave")) xs_leave_policy = bnd((int)v, XSL_ASK, XSL_DISCARD);
+        else if (!strcmp(k, "preset_autoload")) pp_autoload = !!(int)v;
     }
     fclose(f);
     /* the Key states: key_link with both states; a file with key_view alone gives that state to both, linked off; a

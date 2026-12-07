@@ -41,7 +41,8 @@
 #
 # Live lists a plug-in's VST3 and Audio Unit presets as the plug-in item's children (the item is no folder): such an
 # item holds more, and those files count as presets. presets.py's own preset files ("Live Remote Buffer - ...") are
-# left out everywhere.
+# left out everywhere, and so are their folders while they hold nothing else: a plug-in whose only child is its
+# buffer file is a leaf (it loads), never an empty folder.
 #
 # The MPC's track, never Live's selected one: Swap and stepping take the MPC's track's device. Live's
 # load_item has no target, it loads onto Live's selected track: so a load selects the MPC's track in Live for the
@@ -83,6 +84,7 @@ ROOT_RANK = {k: i for i, k in enumerate(["sounds", "drums", "instruments", "audi
                                           "user_folders", "current_project", "packs"])}
 PRESET_EXT = (".adv", ".adg", ".agr", ".alc", ".ams", ".amxd", ".alp", ".vstpreset", ".aupreset")
 BUFFER_PREFIX = "Live Remote Buffer - "   # presets.py's own preset files: not listed
+BUFFER_FOLDERS = ("Live Remote", "Plug-in Presets")   # their folders (presets.BUFFER_DIR): not listed while only theirs
 SAMPLE_EXT = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".aac")
 FOLD = {u"ß": "ss", u"æ": "ae", u"Æ": "AE", u"ø": "o", u"Ø": "O", u"ł": "l",
         u"Ł": "L", u"–": "-", u"—": "-", u"’": "'", u"‘": "'", u"“": '"',
@@ -226,8 +228,9 @@ def flags_of(item, kind):
     try:
         if item.is_folder:
             f |= 1
-        elif kind in ("d", "x") and len(item.children):   # a device with its presets; a plug-in with its VST3 / AU
-            f |= 1                                         # presets (Live lists them as its children)
+        elif kind in ("d", "x") and any(not _hidden(c) for c in item.children):
+            f |= 1   # a device with its presets; a plug-in with its VST3 / AU presets (Live lists them as its children);
+            #          a plug-in whose only child is Live Remote's own preset file stays a leaf: it loads
         if item.is_loadable:
             f |= 2
             if kind in ("s", "c", "p") and not item.is_folder:
@@ -240,6 +243,19 @@ def flags_of(item, kind):
 def _is_buffer(item):
     try:
         return item.name.startswith(BUFFER_PREFIX)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hidden(item):
+    """Live Remote's own files are never listed: presets.py's preset files, and their folders in the User Library
+    (Live Remote / Plug-in Presets) while those hold nothing else"""
+    if _is_buffer(item):
+        return True
+    try:
+        if not item.is_folder or item.name not in BUFFER_FOLDERS:
+            return False
+        return all(_hidden(c) for c in item.children)
     except Exception:  # noqa: BLE001
         return False
 
@@ -320,7 +336,7 @@ class Index(object):
                 kids = list(item.children)
             except Exception:  # noqa: BLE001
                 kids = []
-            kids = [c for c in kids if not _is_buffer(c)]
+            kids = [c for c in kids if not _hidden(c)]
             for k, c in enumerate(kids):
                 try:
                     name = display_name(c.name)
@@ -592,7 +608,7 @@ class Browser(object):
             return None
         key = parts[0].split(".")[0]
         try:
-            items = [c for c in item.children if not _is_buffer(c)]
+            items = [c for c in item.children if not _hidden(c)]
         except Exception:  # noqa: BLE001
             items = []
         names, kinds, flags = [], [], []

@@ -26,6 +26,7 @@
  *   <key>.txt     "LRPI 1 <key> <presets>", then F <id> <parent> <name> (folders, parents first; 0 is the top) and
  *                 E <folder> <formats: 1 VST3, 2 AU> <kind> <name> <author> <tags> <description> <path>, sorted;
  *                 kind: file, chunk, params, arturia, or an adapter's (xj, vital, h2p, juxml)
+ *   ratings.txt   "LRPR 1", then R <stars 0..5> <favourite 0|1> <path>: what the plug-ins' own browsers keep (below)
  *   conv/<seq>.vstpreset | conv/<seq>.aupreset, then conv/<seq>.ok ("ok", then "expect <parameter> <value 0..1>"
  *                 lines: what Live should show once the plug-in has the state; for params "param <index> <value>")
  *                 or conv/<seq>.err (the reason)
@@ -36,7 +37,8 @@
  *                 juxml (a .vpreset in binary-XML form: in a VST2 bank, or the AU's "jucePluginState")
  *   ppscan        look for changes now (the MPC opened a preset list)
  * The folders are looked at every PP_CHECK seconds (each folder's time stamp, the NKS database's); a change reads them
- * again, a file's metadata kept by its size and time. Every conversion is checked before it is handed over: a file
+ * again, a file's metadata kept by its size and time. The ratings' sources likewise, on their own (a star given in a
+ * plug-in changes no preset folder). Every conversion is checked before it is handed over: a file
  * that would load garbage is refused with its reason. */
 #include "lrh.h"
 #include <stdio.h>
@@ -743,6 +745,165 @@ static void scan(void) {   /* read on this thread; the index is swapped under th
     plat_lock_give(ix.lk);
     lrh_log("presets: %d files of %d plug-ins indexed in %.0f ms", ix.n, np, (plat_now() - t0) * 1000);
 }
+/* ---- ratings: the stars and favourites the plug-ins' own browsers keep (read, never written) ----
+ * Serum 2: <its presets folder>/System/presets.db, UserData.rating (1-5 stars) by the preset's hash
+ * Arturia: /Library/Arturia/Presets/db.db3, Preset_Id.favorite (the heart) and .rating by the file's path
+ * NKS: the favourites of Native Instruments' browsers (plat_nks_favourites)
+ * Vital: Vital.favorites (a JSON object of paths)
+ * Nexus: likes.csv in its user folder ("<expansion>/<preset>": the preset's file in the library's Presets folder)
+ * The databases are read on copies (plat_sqlite_rows): a plug-in that has one open is never locked out. */
+struct rate { char *path; int stars, fav; };
+struct rates { struct rate *r; int n, cap; };
+static uint32_t rate_sig = 1;   /* the sources' time stamps when last read (1: never) */
+static void rate_add(struct rates *a, const char *path, int stars, int fav) {
+    if (!path[0] || (stars <= 0 && !fav)) return;
+    if (a->n == a->cap) { int cap = a->cap ? a->cap * 2 : 64; struct rate *g = realloc(a->r, (size_t)cap * sizeof *g); if (!g) return; a->r = g; a->cap = cap; }
+    struct rate *r = &a->r[a->n];
+    if (!(r->path = dupstr(path))) return;
+    clean(r->path);
+    r->stars = stars < 0 ? 0 : stars > 5 ? 5 : stars; r->fav = !!fav;
+    a->n++;
+}
+static int rate_cmp(const void *a, const void *b) { return strcmp(((const struct rate *)a)->path, ((const struct rate *)b)->path); }
+static void stamp(uint32_t *sig, const char *path) {
+    int64_t mt = 0, size = 0;
+    plat_file_info(path, &size, &mt, NULL);
+    *sig = (*sig ^ (uint32_t)(mt ^ (mt >> 32)) ^ (uint32_t)size) * 16777619u;
+}
+static void stamp_db(uint32_t *sig, const char *db) { char w[1300]; stamp(sig, db); snprintf(w, sizeof w, "%s-wal", db); stamp(sig, w); }
+static void serum_dirs(void (*fn)(const char *dir, void *arg), void *arg) {   /* each Xfer presets folder with a database */
+    static const char *const roots[] = {"/Library/Audio/Presets/Xfer Records", "~/Library/Audio/Presets/Xfer Records"};
+    for (int i = 0; i < 2; i++) {
+        char p[1024]; expand(roots[i], p, sizeof p);
+        plat_dir *d = plat_dir_open(p);
+        const char *nm; int isd, isl;
+        while (d && (nm = plat_dir_next(d, &isd, &isl))) {
+            if (!isd || nm[0] == '.') continue;
+            char q[2048], db[2100]; snprintf(q, sizeof q, "%s/%s", p, nm); snprintf(db, sizeof db, "%s/System/presets.db", q);
+            if (!plat_file_info(db, NULL, NULL, NULL)) fn(q, arg);
+        }
+        plat_dir_close(d);
+    }
+}
+static void arturia_db(char *dir, size_t nd, char *db, size_t ndb) { expand("/Library/Arturia/Presets", dir, nd); snprintf(db, ndb, "%s/db.db3", dir); }
+static void nexus_user(char *out, size_t n) {   /* Nexus's user folder (likes.csv): its settings name it */
+    char cfg[1024], users[900]; size_t len;
+    snprintf(users, sizeof users, "%s", plat_home());
+    char *slash = strrchr(users, '/'); if (slash) *slash = 0;
+    snprintf(cfg, sizeof cfg, "%s/Shared/reFX/nexus/settings.json", users);
+    out[0] = 0;
+    char *t = (char *)read_file(cfg, 1 << 20, &len);
+    if (t) { pp_json_str(t, len, "user_folder", out, n); free(t); }
+    if (!out[0]) snprintf(out, n, "%s/Shared/reFX/nexus", users);
+}
+static void stamp_serum(const char *dir, void *arg) { char db[2100]; snprintf(db, sizeof db, "%s/System/presets.db", dir); stamp_db(arg, db); }
+static uint32_t rate_signature(void) {
+    uint32_t sig = 2166136261u;
+    char a[1100], b[1200];
+    serum_dirs(stamp_serum, &sig);
+    arturia_db(a, sizeof a, b, sizeof b); stamp_db(&sig, b);
+    snprintf(b, sizeof b, "%s/Library/Application Support/Native Instruments/Shared/favorites.db3", plat_home()); stamp_db(&sig, b);
+    snprintf(b, sizeof b, "%s/Library/Application Support/Native Instruments/Komplete Kontrol/komplete.db3", plat_home()); stamp(&sig, b);
+    snprintf(b, sizeof b, "%s/Library/Application Support/vital/Vital.favorites", plat_home()); stamp(&sig, b);
+    nexus_user(a, sizeof a); snprintf(b, sizeof b, "%s/likes.csv", a); stamp(&sig, b);
+    nexus_root(a, sizeof a); stamp(&sig, a);
+    return sig == 1 ? 2 : sig;
+}
+struct serum_arg { struct rates *out; const char *dir; };
+static void serum_line(char *line, void *arg) {   /* location, name, extension, stars */
+    struct serum_arg *a = arg; char *f[4]; int n = 0;
+    for (char *s = line; n < 4; ) { f[n++] = s; s = strchr(s, '\t'); if (!s) break; *s++ = 0; }
+    if (n < 4) return;
+    char path[3000]; snprintf(path, sizeof path, "%s/Presets/%s/%s%s%s", a->dir, f[0], f[1], f[2][0] ? "." : "", f[2]);
+    rate_add(a->out, path, atoi(f[3]), 0);
+}
+static void serum_rates(const char *dir, void *arg) {
+    char db[2100]; snprintf(db, sizeof db, "%s/System/presets.db", dir);
+    struct serum_arg a = {arg, dir};
+    plat_sqlite_rows(db, NULL, "select l.location, p.name, ifnull(p.file_ext, ''), u.rating from Presets p join UserData u "
+                               "on u.hash = p.hash join Locations l on l.location_id = p.location_id where u.rating > 0",
+                     serum_line, &a);
+}
+struct arturia_arg { struct rates *out; const char *dir, *real; };
+static void arturia_line(char *line, void *arg) {   /* path, stars, favourite: the path where the index has it */
+    struct arturia_arg *a = arg; char *f[3]; int n = 0;
+    for (char *s = line; n < 3; ) { f[n++] = s; s = strchr(s, '\t'); if (!s) break; *s++ = 0; }
+    if (n < 3) return;
+    size_t lr = strlen(a->real);
+    char path[3000];
+    if (!strncmp(f[0], a->real, lr) && f[0][lr] == '/') snprintf(path, sizeof path, "%s%s", a->dir, f[0] + lr);
+    else snprintf(path, sizeof path, "%s", f[0]);
+    rate_add(a->out, path, atoi(f[1]), atoi(f[2]) > 0);
+}
+static void nks_fav(const char *path, void *arg) { rate_add(arg, path, 0, 1); }
+static void vital_rates(struct rates *out) {   /* {"<path>": 1, ...} */
+    char p[1200]; size_t n;
+    snprintf(p, sizeof p, "%s/Library/Application Support/vital/Vital.favorites", plat_home());
+    char *t = (char *)read_file(p, 8 << 20, &n);
+    if (!t) return;
+    char key[2048];
+    for (char *s = t; (s = strchr(s, '"')); ) {
+        size_t k = 0; s++;
+        for (; *s && *s != '"'; s++) {
+            if (*s == '\\' && s[1]) { s++; if (*s == 'u') { s += 4; continue; } }   /* (\uXXXX: not in paths here) */
+            if (k + 1 < sizeof key) key[k++] = *s;
+        }
+        key[k] = 0;
+        if (*s) s++;
+        while (*s == ' ' || *s == ':') s++;
+        if (atoi(s) != 0 || !strncmp(s, "true", 4)) rate_add(out, key, 0, 1);
+    }
+    free(t);
+}
+static void nexus_rates(struct rates *out) {   /* likes.csv: "<folder>/<preset>"[,...] */
+    char user[1024], lib[1024], p[1200]; size_t n;
+    nexus_root(lib, sizeof lib);
+    if (!lib[0]) return;
+    nexus_user(user, sizeof user);
+    snprintf(p, sizeof p, "%s/likes.csv", user);
+    char *t = (char *)read_file(p, 4 << 20, &n);
+    if (!t) return;
+    for (char *l = strtok(t, "\r\n"); l; l = strtok(NULL, "\r\n")) {
+        char *f[4];
+        if (csv_split(l, f, 4) < 1 || !strchr(f[0], '/')) continue;
+        char path[2400]; snprintf(path, sizeof path, "%s/%s.fxp", lib, f[0]);
+        rate_add(out, path, 0, 1);
+    }
+    free(t);
+}
+static void write_rates(int force) {
+    uint32_t sig = rate_signature();
+    if (!force && sig == rate_sig) return;
+    rate_sig = sig;
+    struct rates r = {0};
+    serum_dirs(serum_rates, &r);
+    char dir[1100], db[1200], real[1200];
+    arturia_db(dir, sizeof dir, db, sizeof db);
+    plat_real_path(dir, real, sizeof real);
+    struct arturia_arg aa = {&r, dir, real};
+    plat_sqlite_rows(db, NULL, "select file_path, cast(round(rating) as int), favorite from Preset_Id where favorite > 0 or rating > 0",
+                     arturia_line, &aa);
+    plat_nks_favourites(nks_fav, &r);
+    vital_rates(&r);
+    nexus_rates(&r);
+    if (r.n) qsort(r.r, (size_t)r.n, sizeof *r.r, rate_cmp);
+    char path[1200], tmp[1300];
+    dir_of(path, sizeof path, "ratings.txt");
+    FILE *f = open_tmp(path, tmp, sizeof tmp);
+    int nw = 0;
+    if (f) fprintf(f, "LRPR 1\n");
+    for (int i = 0; i < r.n; i++) {
+        struct rate *x = &r.r[i];
+        while (i + 1 < r.n && !strcmp(r.r[i + 1].path, x->path)) {   /* one line per preset: the most stars, any heart */
+            i++; if (r.r[i].stars > x->stars) x->stars = r.r[i].stars; x->fav |= r.r[i].fav;
+        }
+        if (f) { fprintf(f, "R\t%d\t%d\t%s\n", x->stars, x->fav, x->path); nw++; }
+    }
+    for (int i = 0; i < r.n; i++) free(r.r[i].path);
+    free(r.r);
+    if (f) { fclose(f); replace_if_changed(tmp, path); }
+    lrh_log("presets: %d rated or favourite presets", nw);
+}
 static void *scan_loop(void *arg) {
     (void)arg;
     plat_sleep_us(3000000);   /* Live and the helper start: the index can wait */
@@ -750,12 +911,14 @@ static void *scan_loop(void *arg) {
     scan();                   /* answer to the system's question (the index is there meanwhile) */
     skip_asking = 0;
     scan();
+    write_rates(1);
     double last = plat_now();
     while (!lrh_quit) {
         plat_sleep_us(250000);
         if (!ix.scan_now && plat_now() - last < PP_CHECK) continue;
         ix.scan_now = 0; last = plat_now();
         if (signature() != ix.sig) scan();
+        write_rates(0);
     }
     return NULL;
 }
@@ -921,6 +1084,7 @@ int lrh_pp_sync;
 void lrh_pp_scan(void) {
     if (!ix.lk) { ix.lk = plat_lock_new(); conv_lk = plat_lock_new(); }
     scan();
+    write_rates(1);
 }
 void lrh_pp_status(long *plugins, long *presets, long *converted, long *failed) {
     long np = 0, ne = 0;

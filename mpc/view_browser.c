@@ -59,11 +59,11 @@ static struct {
     double on_at;
     char pv_sent[96]; int pv_dirty; double pv_at;
     int qacc;
-    int pp, autoload;                       /* a plug-in's presets (pp_open sent); Auto Load: a resting cursor loads */
+    int pp;                                 /* a plug-in's presets (pp_open sent); Auto Load (pp_autoload): a resting cursor loads */
     char pp_state[8], pp_plugin[64], pp_preset[96], pp_sent[200];
     /* touch: one finger */
     int t_on, t_col, t_key, t_field, t_moved, t_y0, t_top0; double t_last; int t_last_level, t_last_index;
-} br = {.preview = 1, .autoload = 1, .t_last_level = -1};
+} br = {.preview = 1, .t_last_level = -1};
 
 /* what the last draw showed: columns (for touch) and the windows the tick makes sure are there */
 static struct { int level, x, w, wide; } br_cols[5];
@@ -363,6 +363,57 @@ static void br_glyph_place(int x, int cy, uint32_t c) {   /* a folder outline (P
 static void br_glyph_arrow(int x, int cy, uint32_t c) {   /* Push's content arrow: a folder holds more */
     for (int i = 0; i < 9; i++) { int half = i < 4 ? i : 8 - i; fill(x, cy - 4 + i, half + 1, 1, c); }
 }
+/* a filled polygon, antialiased (4 x 4 samples a pixel): the rating glyphs */
+static void br_poly(const double *px, const double *py, int n, uint32_t c) {
+    double x0 = px[0], x1 = px[0], y0 = py[0], y1 = py[0];
+    for (int i = 1; i < n; i++) { x0 = fmin(x0, px[i]); x1 = fmax(x1, px[i]); y0 = fmin(y0, py[i]); y1 = fmax(y1, py[i]); }
+    for (int y = (int)y0; y <= (int)y1; y++) {
+        if (y < cly0 || y >= cly1) continue;
+        for (int x = (int)x0; x <= (int)x1; x++) {
+            if (x < clx0 || x >= clx1) continue;
+            int in = 0;
+            for (int s = 0; s < 16; s++) {
+                double sx = x + (s % 4 + 0.5) / 4, sy = y + (s / 4 + 0.5) / 4; int odd = 0;
+                for (int i = 0, j = n - 1; i < n; j = i++)
+                    if ((py[i] > sy) != (py[j] > sy) && sx < (px[j] - px[i]) * (sy - py[i]) / (py[j] - py[i]) + px[i]) odd ^= 1;
+                in += odd;
+            }
+            if (in) canvas[y][x] = in == 16 ? c : blend(canvas[y][x], c, in * 255 / 16);
+        }
+    }
+    mark((int)x0, (int)y0, (int)x1 + 1, (int)y1 + 1);
+}
+static void br_glyph_star(double cx, double cy, double r, uint32_t c) {   /* five points */
+    double px[10], py[10];
+    for (int i = 0; i < 10; i++) {
+        double a = -M_PI / 2 + i * M_PI / 5, rr = i % 2 ? r * 0.45 : r;
+        px[i] = cx + rr * cos(a); py[i] = cy + rr * sin(a);
+    }
+    br_poly(px, py, 10, c);
+}
+static void br_glyph_heart(double cx, double cy, double r, uint32_t c) {   /* two lobes over a point */
+    double px[40], py[40]; int n = 0;
+    for (int i = 0; i <= 18; i++) {   /* the outline: left lobe, right lobe, the point below */
+        double t = M_PI * i / 18;
+        px[n] = cx - r * 0.5 - r * 0.5 * cos(t); py[n] = cy - r * 0.25 - r * 0.5 * sin(t); n++;
+    }
+    for (int i = 0; i <= 18; i++) {
+        double t = M_PI * i / 18;
+        px[n] = cx + r * 0.5 - r * 0.5 * cos(t); py[n] = cy - r * 0.25 - r * 0.5 * sin(t); n++;
+    }
+    px[n] = cx; py[n] = cy + r * 0.85; n++;
+    br_poly(px, py, n, c);
+}
+#define BR_STAR 14   /* a rating glyph's width */
+static int br_rating_w(int flags) {   /* the width the stars and the heart take at a row's right end */
+    int stars = (flags >> 4) & 7, w = stars * BR_STAR + (flags & 8 ? BR_STAR + 6 : 0);
+    return w ? w + 8 : 0;
+}
+static void br_rating(int xr, int cy, int flags, uint32_t c) {   /* right-aligned at xr: the stars, then the heart */
+    int stars = (flags >> 4) & 7, x = xr - br_rating_w(flags) + 8;
+    for (int i = 0; i < stars; i++, x += BR_STAR) br_glyph_star(x + BR_STAR / 2.0, cy, 6.5, c);
+    if (flags & 8) br_glyph_heart(x + 6 + BR_STAR / 2.0, cy, 9, 0xD05050);
+}
 static void br_where(int xr, int y, const char *w, uint32_t c) {   /* "Root > Folder" right-aligned, chevrons drawn */
     char b[72]; snprintf(b, sizeof b, "%s", w);
     char *seg[6]; int n = pg_split(b, seg, 6, PG_SEP), tw = 0;
@@ -409,22 +460,24 @@ static void br_draw_column(int k, int x, int y, int w, int rows, int wide, int f
         int sel = i == br.sel[k] && (k <= br.depth || here);
         if (!e) { rbox(x + 24, ry + 10, 70 + (i * 53 % 130), 9, 4, 0x2A2C2A); continue; }
         uint32_t tc = sel ? 0xFFFFFF : here ? BR_TXT : BR_DIMTXT;
-        int nw = text_width(&font_light19, e->name), avail = w - 36;
-        int ww = wide && e->where[0] ? 0 : 0;
+        int rw = e->flags & 1 ? 0 : br_rating_w(e->flags);   /* a preset's stars and heart (its plug-in's browser) */
+        int nw = text_width(&font_light19, e->name), avail = w - 36 - rw;
+        int ww = 0;
         if (wide && e->where[0]) {   /* the location at the right, the name before it */
             char b[72]; snprintf(b, sizeof b, "%s", e->where);
             char *seg[6]; int ns = pg_split(b, seg, 6, PG_SEP);
             for (int s = 0; s < ns; s++) ww += text_width(&font_light19, seg[s]) + (s ? 20 : 0);
-            avail = w - 36 - ww - 32;
+            avail = w - 36 - rw - ww - 32;
         }
         int bw = w - 8;
-        if (sel && here && !(e->flags & 1) && !wide && nw > avail) bw = nw + 44;   /* the full name over the empty space */
+        if (sel && here && !(e->flags & 1) && !wide && !rw && nw > avail) bw = nw + 44;   /* the full name over the empty space */
         if (sel) rbox(x + 4, ry + 1, bw, BR_ROW - 2, 4, here && focused ? BR_SEL : BR_PATH);
         if (e->flags & 1) br_glyph_arrow(x + 12, ry + BR_ROW / 2, tc);
         else if (br.pp && e->kind == 'p' && br.pp_preset[0] && !strcmp(e->name, br.pp_preset))
             circle(x + 14, ry + BR_ROW / 2, 4, BR_GOLD, 0);   /* the preset the device has */
         text_fit(&font_light19, x + 24, ry + 3, e->name, tc, bw == w - 8 ? avail : bw - 28);
-        if (wide && e->where[0]) br_where(x + w - 16, ry + 3, e->where, sel ? 0xB0B2B0 : 0x6A6C6A);
+        if (wide && e->where[0]) br_where(x + w - 16 - rw, ry + 3, e->where, sel ? 0xB0B2B0 : 0x6A6C6A);
+        if (rw) br_rating(x + w - 14, ry + BR_ROW / 2, e->flags, sel ? BR_GOLD : blend(BR_GOLD, 0, 60));
     }
 }
 static void br_draw_sidebar(int x, int y, int w, int h, int focused) {
@@ -597,7 +650,7 @@ static void brw_tick(double t) {
         struct br_ent *e = br_cur();
         if (!e && br.depth >= 1 && t - br.pv_at < 2) return;   /* its row has not arrived yet */
         br.pv_dirty = 0;
-        if (!br.autoload || !e || e->kind != 'p' || !(e->flags & 2)) return;
+        if (!pp_autoload || !e || e->kind != 'p' || !(e->flags & 2)) return;
         char p[128], key[200]; br_ent_path(br.depth, e, p, sizeof p);
         snprintf(key, sizeof key, "%s %s", p, e->name);
         if (!strcmp(key, br.pp_sent)) return;   /* already asked for */
@@ -702,7 +755,7 @@ static int brw_actions(struct uiact *a, int max) {
     if (br.pp) {   /* a plug-in's presets */
         if (e && (e->flags & 2) && !(e->flags & 1)) BRW_ADD(BRW_LOAD, 0, "Load");
         BRW_ADD(BRW_SEARCH, 0, "Search");
-        BRW_ADD(BRW_AUTOLOAD, br.autoload, "Auto Load");
+        BRW_ADD(BRW_AUTOLOAD, pp_autoload, "Auto Load");
         BRW_ADD(BRW_PREV, 0, "Previous"); BRW_ADD(BRW_NEXT, 0, "Next");
         BRW_ADD(BRW_CLOSE, 0, "Close");
         return n;
@@ -729,7 +782,7 @@ static void brw_action(int id, int arg) {
         break;
     case BRW_PREV: live_cmd("br_step -1"); break;
     case BRW_NEXT: live_cmd("br_step 1"); break;
-    case BRW_AUTOLOAD: br.autoload = !br.autoload; if (br.autoload) { br.pv_dirty = 1; br.pv_at = now_s(); } break;
+    case BRW_AUTOLOAD: pp_autoload = !pp_autoload; settings_save(); if (pp_autoload) { br.pv_dirty = 1; br.pv_at = now_s(); } break;
     case BRW_CLOSE: br_pp_end(1); break;
     }
 }

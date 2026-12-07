@@ -224,3 +224,8 @@ int plat_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLas
 const char *plat_home(void) { const char *h = getenv("USERPROFILE"); return h ? h : "C:\\"; }
 int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg) { (void)fn; (void)arg; return 0; }
 int plat_asks_permission(const char *path) { (void)path; return 0; }
+int plat_sqlite_rows(const char *db, const char *attach, const char *sql, void (*fn)(char *line, void *arg), void *arg) {
+    (void)db; (void)attach; (void)sql; (void)fn; (void)arg; return -1;
+}
+int plat_nks_favourites(void (*fn)(const char *path, void *arg), void *arg) { (void)fn; (void)arg; return 0; }
+void plat_real_path(const char *path, char *out, size_t n) { snprintf(out, n, "%s", path); }

@@ -82,6 +82,13 @@ int plat_asks_permission(const char *path);             /* reading there may mak
                                                         * (macOS: other volumes, Documents, Desktop, Downloads) */
 int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg);   /* the NKS presets (and folders
                                                         * of them) the NKS database lists */
+int plat_nks_favourites(void (*fn)(const char *path, void *arg), void *arg);   /* the NKS presets marked as
+                                                        * favourites in Native Instruments' browsers */
+int plat_sqlite_rows(const char *db, const char *attach, const char *sql, void (*fn)(char *line, void *arg), void *arg);
+                                                        /* rows (tab-separated) of a query on a copy of db and its log
+                                                         * (never the file itself); attach: read in place as "k"; -1:
+                                                         * cannot be read */
+void plat_real_path(const char *path, char *out, size_t n);   /* links resolved (the path when it does not exist) */
 
 /* ---- pictures (Max for Live panels): decode, place in the box, scale; premultiplied RGBA ---- */
 int plat_image_render(const char *path, long off, long len, const char *mode, double box_w, double box_h, double scale,

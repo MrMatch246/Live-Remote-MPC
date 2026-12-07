@@ -229,9 +229,12 @@ headless inside Live (see the README). The gold frame marks the four columns the
 - **Action row**: the device's banks (Ableton's names), Options (the device's switches), Presets (plug-ins), Panel (Max
   devices), On, Move < / Move >.
 - **Presets** (plug-ins): the Browser on the plug-in's own preset library (also Shift + Program Edit): its folders, then
-  Authors and Tags where the presets name them, and a search over names, authors, tags and folders. The preset the
-  cursor rests on loads into the device (Auto Load; at once on a press, one load at a time, the newest pick wins), as
-  one undo step "<track>: Preset <name>"; the device row and the message line name the preset the device has (Live
+  Favourites and Rated (the hearts and stars the plug-in's own browser keeps: Serum 2's stars, Arturia's, Vital's,
+  Nexus's and Native Instruments' favourites; shown at the right of each preset, read only, never changed), Authors
+  and Tags where the presets name them, and a search over names, authors, tags and folders. A press loads the preset
+  into the device (one load at a time, the newest pick wins); walking the list loads nothing, so a sound changed in
+  the plug-in is never overwritten by passing over a preset. **Auto Load** (off unless chosen, kept): the preset the
+  cursor rests on loads too. Each load is one undo step "<track>: Preset <name>"; the device row and the message line name the preset the device has (Live
   cannot show it). Sources: VST3 and Audio Unit presets; VST2 programs and banks (.fxp, .fxb) and NKS presets, by
   the plug-in's id in them, where its VST3 or AU version takes them (found out once per plug-in version by loading
   two of them and comparing Live's parameters; a plug-in that shows no parameters cannot be checked); the own files of
@@ -267,7 +270,9 @@ Live's browser: its places, folders, Collections (colour tags) and Recents.
 - **Load to New Track**: a new MIDI or audio track after the selected one, with the entry loaded.
 - **Swap** (Shift + Program Edit): the Browser on the selected device's presets; Load replaces the device, Previous
   / Next step through the presets in place. On a plug-in with presets: its Presets (section 6.5).
-- A plug-in's VST3 and Audio Unit presets are its children (a plug-in that holds presets opens like a folder).
+- A plug-in's VST3 and Audio Unit presets are its children (a plug-in that holds presets opens like a folder; Load
+  in the action row loads the plug-in itself). Live Remote's own preset files and their folder are never listed: a
+  plug-in whose only child is its Live Remote preset file is a plain entry that loads.
 - Q-Links: Preview Volume, Jump to the next / previous initial.
 
 ### 6.8 Tempo (Shift + Tap Tempo)

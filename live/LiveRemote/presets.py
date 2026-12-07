@@ -24,9 +24,9 @@
 # plug-in that takes none are left out of its list. A plug-in that shows no parameters in Live cannot be checked.
 # Parameter programs (FxCk / FxBk) are set through Live's parameters, when Live shows all of them.
 #
-# Loading: the MPC asks for a preset when the cursor rests on it (and at once on a press); one load at a time: the
-# helper converts (ppconv), the script copies the result over the buffer and loads it in a tick of its own, as one
-# undo step "<track>: Preset <name>" (sealed, so Live never joins two loads into one step; a step whose change the
+# Loading: the MPC asks for a preset on a press (with Auto Load on, also when the cursor rests on it); one load at a
+# time: the helper converts (ppconv), the script copies the result over the buffer and loads it in a tick of its own,
+# as one undo step "<track>: Preset <name>" (sealed, so Live never joins two loads into one step; a step whose change the
 # script cannot see is named all the same: undosteps' quiet entries). A newer pick replaces one still waiting.
 #
 # Self-test of the adapters: their first load per plug-in, format and plug-in version is checked against what Live
@@ -42,7 +42,10 @@
 #   BRP <state> <plugin> <preset> <message>          the Presets list is open on this device (state as XR; "busy" while
 #                         a load is on its way)
 #   BRR / BRL / BRE / BRG / BRT as browser.py, with the plug-in's folders as the roots (keys pp.<n>): its folders,
-#                         then Authors and Tags where the presets have them; search results address presets as ppe.<n>
+#                         then Favourites and Rated (the stars and hearts the plug-ins' own browsers keep: the helper's
+#                         ratings.txt, read only; Rated has the most stars first), Authors and Tags where the presets
+#                         have them; search results address presets as ppe.<n>. A preset's flags: 2, 8 a favourite,
+#                         its stars << 4
 # Commands: pp_open <device id>, pp_close, pp_load <path> <name>, br_step on a plug-in (Shift + - / +), br_list /
 #           br_search while the list is open.
 import json
@@ -116,6 +119,22 @@ class Entry(object):
     __slots__ = ("folder", "fmts", "kind", "name", "author", "tags", "desc", "path")
 
 
+def read_ratings(path):
+    """ratings.txt -> {path: (stars 0..5, favourite)}: what the plug-ins' own browsers keep"""
+    out = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        if f.readline().strip() != "LRPR 1":
+            raise ValueError("not a rating list")
+        for line in f:
+            w = line.rstrip("\n").split("\t")
+            if len(w) >= 4 and w[0] == "R":
+                try:
+                    out[w[3]] = (max(0, min(5, int(w[1]))), w[2] == "1")
+                except ValueError:
+                    pass
+    return out
+
+
 def read_presets(path):
     """<key>.txt -> (folders {id: (parent, name)} in file order, [Entry])"""
     folders, entries = {}, []
@@ -138,9 +157,11 @@ class Tree(object):
     """one plug-in's presets for one format, as the MPC's browser shows them: roots (its top folders, then Authors and
     Tags), folders, presets. A listing's children: ("f", name, node) or ("p", name, entry index)."""
 
-    def __init__(self, folders, entries, fmt, off=()):
+    def __init__(self, folders, entries, fmt, off=(), ratings=None):
         bit = FMT_BIT[fmt]
         self.entries = [e for e in entries if e.fmts & bit and e.kind not in off]   # (kinds the plug-in does not take)
+        ratings = ratings or {}
+        self.rate = [ratings.get(e.path, (0, False)) for e in self.entries]   # (stars, favourite)
         self.dirs = {0: []}
         self.items = {0: []}
         self.fname = {0: ""}
@@ -160,6 +181,13 @@ class Tree(object):
             roots.insert(0, ("dir0", "Presets", 0))
         self.authors = self._groups(lambda e: [e.author] if e.author else [])
         self.tags = self._groups(lambda e: [t.strip() for t in e.tags.split(",") if t.strip()])
+        by_name = lambda i: self.entries[i].name.lower()   # noqa: E731
+        self.favs = sorted((i for i, r in enumerate(self.rate) if r[1]), key=by_name)
+        self.rated = sorted((i for i, r in enumerate(self.rate) if r[0]), key=lambda i: (-self.rate[i][0], by_name(i)))
+        if self.favs:
+            roots.append(("favs", "Favourites", None))
+        if self.rated:
+            roots.append(("rated", "Rated", None))
         if self.authors:
             roots.append(("authors", "Authors", None))
         if self.tags:
@@ -202,6 +230,8 @@ class Tree(object):
             return None
         if kind in ("dir", "dir0"):
             kids = self.node_children(ref) if kind == "dir" else [("p", ascii_name(self.entries[i].name), i) for i in self.items[0]]
+        elif kind in ("favs", "rated"):
+            kids = [("p", ascii_name(self.entries[i].name), i) for i in (self.favs if kind == "favs" else self.rated)]
         else:
             groups = self.authors if kind == "authors" else self.tags
             kids = [("f", k, ("group", v)) for k, v in groups]
@@ -239,6 +269,11 @@ class Tree(object):
         kids = self.node_children(chain[-1])
         k = next((n for n, c in enumerate(kids) if c[0] == "p" and c[2] == i), None)
         return None if k is None else (path, k)
+
+    def flags(self, i):
+        """a preset's flags for the MPC: 2 loadable, 8 a favourite, its stars (0..5) << 4"""
+        stars, fav = self.rate[i]
+        return 2 | (8 if fav else 0) | (stars << 4)
 
     def search(self, query):
         words = norm(query).split()
@@ -296,7 +331,8 @@ class PluginPresets(object):
         self._clock = clock
         self.device_of = None                    # (track) -> the device the MPC's page shows
         self._plugins, self._plugins_mt = {}, None
-        self._trees = {}                         # (key, fmt) -> (mtime, Tree)
+        self._trees = {}                         # (key, fmt) -> ((mtime, off, ratings mtime), Tree)
+        self._ratings, self._ratings_mt = {}, None
         self._checks = self._read_json(checks)
         self._names = self._read_json(names)
         self._current = {}                       # device pointer -> preset name (loaded through here)
@@ -355,17 +391,34 @@ class PluginPresets(object):
         except OSError:
             return None
         off = tuple(k for k in VERIFY if self._kind_off(plugin, fmt, k))
+        ratings = self.ratings()
         hit = self._trees.get((plugin.key, fmt))
-        if hit and hit[0] == (mt, off):
+        if hit and hit[0] == (mt, off, self._ratings_mt):
             return hit[1]
         try:
             folders, entries = read_presets(path)
         except (OSError, ValueError) as e:
             self._log("presets: %s: %r" % (plugin.key, e))
             return None
-        t = Tree(folders, entries, fmt, off)
-        self._trees[(plugin.key, fmt)] = ((mt, off), t)
+        t = Tree(folders, entries, fmt, off, ratings)
+        self._trees[(plugin.key, fmt)] = ((mt, off, self._ratings_mt), t)
         return t
+
+    def ratings(self):
+        """the stars and favourites of the plug-ins' own browsers (the helper's ratings.txt), read again when changed"""
+        path = os.path.join(self._index, "ratings.txt")
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            self._ratings, self._ratings_mt = {}, None
+            return self._ratings
+        if mt != self._ratings_mt:
+            try:
+                self._ratings, self._ratings_mt = read_ratings(path), mt
+            except (OSError, ValueError) as e:
+                self._log("presets: ratings: %r" % (e,))
+                self._ratings, self._ratings_mt = {}, mt
+        return self._ratings
 
     # ---- presets a plug-in may or may not take (VERIFY): which form it takes, found out once per version ----
     def _kind_key(self, p, fmt, kind):
@@ -586,7 +639,8 @@ class PluginPresets(object):
                 where = t.where(i)
                 if e.author:
                     where = (where + "\x1f" if where else "") + _clean(e.author)
-                lines.append("BRE\t%s\t%x\t%d\tp\t2\t%s\tppe.%d\t%s" % (path, ver, k, _clean(e.name), i, where or "-"))
+                lines.append("BRE\t%s\t%x\t%d\tp\t%d\t%s\tppe.%d\t%s" % (path, ver, k, t.flags(i), _clean(e.name), i,
+                                                                     where or "-"))
             return lines
         kids = t.children(path)
         if kids is None:
@@ -596,8 +650,8 @@ class PluginPresets(object):
         from .browser import Browser
         lines = ["BRL\t%s\t%x\t%d\t%s" % (path, ver, len(kids), Browser.letters(names) if all(k[0] == "p" for k in kids) else "")]
         for k in range(off, min(off + count, len(kids))):
-            kind, name, _ref = kids[k]
-            lines.append("BRE\t%s\t%x\t%d\t%s\t%d\t%s" % (path, ver, k, kind, 1 if kind == "f" else 2, name))
+            kind, name, ref = kids[k]
+            lines.append("BRE\t%s\t%x\t%d\t%s\t%d\t%s" % (path, ver, k, kind, 1 if kind == "f" else t.flags(ref), name))
         return lines
 
     def search(self, seq, query):

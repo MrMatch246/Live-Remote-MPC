@@ -396,37 +396,114 @@ const char *plat_home(void) { const char *h = getenv("HOME"); return h ? h : "/t
 /* the NKS presets Komplete Kontrol's database lists (its own files and every vendor's it found) and its content folders
  * it has not read yet (fn gets those as folders), read with the system's sqlite3 (immutable: never a lock on a database
  * another program uses); its paths are "Volume:a:b:name" */
+static int nks_path(const char *hfs, char *path, size_t np) {   /* "Volume:a:b:name" -> /Volumes/Volume/a/b/name */
+    const char *colon = strchr(hfs, ':');   /* the volume, then the folders */
+    if (!colon) return 0;
+    size_t o = (size_t)snprintf(path, np, "/Volumes/%.*s/", (int)(colon - hfs), hfs);
+    if (o >= np) return 0;
+    for (const char *s = colon + 1; *s && o + 1 < np; s++) path[o++] = *s == ':' ? '/' : *s == '/' ? ':' : *s;
+    while (o > 1 && path[o - 1] == '/') o--;
+    path[o] = 0;
+    return 1;
+}
 static void nks_query(const char *uri, const char *sql, int is_dir, void (*fn)(const char *, int, void *), void *arg, int *n) {
     char cmd[2400];
     snprintf(cmd, sizeof cmd, "/usr/bin/sqlite3 -readonly -noheader 'file:%s?immutable=1' \"%s\" 2>/dev/null", uri, sql);
     FILE *f = popen(cmd, "r");
     if (!f) return;
-    char line[3000];
+    char line[3000], path[3200];
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        char *colon = strchr(line, ':');   /* the volume, then the folders */
-        if (!colon) continue;
-        *colon = 0;
-        char path[3200]; size_t o = (size_t)snprintf(path, sizeof path, "/Volumes/%s/", line);
-        for (char *s = colon + 1; *s && o + 1 < sizeof path; s++) path[o++] = *s == ':' ? '/' : *s == '/' ? ':' : *s;
-        while (o > 1 && path[o - 1] == '/') o--;
-        path[o] = 0;
+        if (!nks_path(line, path, sizeof path)) continue;
         fn(path, is_dir, arg); (*n)++;
     }
     pclose(f);
 }
+static int sql_uri(const char *path, char *uri, size_t n) {   /* a file: URI's path (spaces escaped); 0: a quote in it */
+    size_t k = 0;
+    for (const char *s = path; *s && k + 4 < n; s++) k += (size_t)(*s == ' ' ? snprintf(uri + k, n - k, "%%20") : *s == '%' ? snprintf(uri + k, n - k, "%%25") : snprintf(uri + k, n - k, "%c", *s));
+    uri[k < n ? k : n - 1] = 0;
+    return !strchr(uri, '\'') && !strchr(uri, '"') && !strchr(uri, '`') && !strchr(uri, '$') && !strchr(uri, '\\');
+}
+static const char *nks_db(char *db, size_t n) {
+    snprintf(db, n, "%s/Library/Application Support/Native Instruments/Komplete Kontrol/komplete.db3", plat_home());
+    return db;
+}
 int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg) {
     char db[1200], uri[1600];
-    snprintf(db, sizeof db, "%s/Library/Application Support/Native Instruments/Komplete Kontrol/komplete.db3", plat_home());
+    nks_db(db, sizeof db);
     if (access(db, R_OK) || access("/usr/bin/sqlite3", X_OK)) return 0;
-    size_t k = 0;
-    for (const char *s = db; *s && k + 4 < sizeof uri; s++) k += (size_t)(*s == ' ' ? snprintf(uri + k, sizeof uri - k, "%%20") : snprintf(uri + k, sizeof uri - k, "%c", *s));
-    if (strchr(uri, '\'') || strchr(uri, '"')) return 0;
+    if (!sql_uri(db, uri, sizeof uri)) return 0;
     int n = 0;
     nks_query(uri, "select file_name from k_sound_info where file_ext in ('nksf', 'nksfx')", 0, fn, arg, &n);
     nks_query(uri, "select p.path from k_content_path p where not exists "
                    "(select 1 from k_sound_info s where s.content_path_id = p.id)", 1, fn, arg, &n);
     return n;
+}
+
+/* a query on a copy of a database another program keeps open: the database and its write-ahead log are copied (the
+ * newest changes are in the log) and the copy is read, so the original is never opened, never locked, never written.
+ * attach: a database read in place as "k" (immutable: one that does not change while it is read), or NULL. */
+static int copy_file(const char *from, const char *to) {
+    FILE *a = fopen(from, "rb");
+    if (!a) return -1;
+    FILE *b = fopen(to, "wb");
+    if (!b) { fclose(a); return -1; }
+    char buf[65536]; size_t got; int bad = 0;
+    while ((got = fread(buf, 1, sizeof buf, a)) > 0) if (fwrite(buf, 1, got, b) != got) { bad = 1; break; }
+    bad |= ferror(a);
+    fclose(a);
+    if (fclose(b)) bad = 1;
+    return bad ? -1 : 0;
+}
+int plat_sqlite_rows(const char *db, const char *attach, const char *sql, void (*fn)(char *line, void *arg), void *arg) {
+    if (access(db, R_OK) || access("/usr/bin/sqlite3", X_OK) || strchr(sql, '"') || strchr(sql, '`') || strchr(sql, '$') || strchr(sql, '\\'))
+        return -1;
+    char dir[1200], copy[1300], from[1300], to[1400], cmd[6000], uri[1600] = "";
+    snprintf(dir, sizeof dir, "%s/presets/rate", plat_state_dir());
+    plat_mkdir(dir);
+    snprintf(copy, sizeof copy, "%s/copy.db", dir);
+    snprintf(to, sizeof to, "%s-wal", copy); remove(to);
+    snprintf(to, sizeof to, "%s-shm", copy); remove(to);
+    if (copy_file(db, copy)) { remove(copy); return -1; }
+    snprintf(from, sizeof from, "%s-wal", db); snprintf(to, sizeof to, "%s-wal", copy);
+    if (!access(from, R_OK) && copy_file(from, to)) remove(to);   /* (no log: the database alone is whole) */
+    if (attach && (access(attach, R_OK) || !sql_uri(attach, uri, sizeof uri))) attach = NULL;
+    if (attach) snprintf(cmd, sizeof cmd, "/usr/bin/sqlite3 -noheader -list -separator '\t' '%s' \"attach 'file:%s?immutable=1' as k; %s\" 2>/dev/null", copy, uri, sql);
+    else snprintf(cmd, sizeof cmd, "/usr/bin/sqlite3 -noheader -list -separator '\t' '%s' \"%s\" 2>/dev/null", copy, sql);
+    int n = -1;
+    if (!strchr(copy, '\'')) {
+        FILE *f = popen(cmd, "r");
+        if (f) {
+            char line[4096]; n = 0;
+            while (fgets(line, sizeof line, f)) { line[strcspn(line, "\r\n")] = 0; fn(line, arg); n++; }
+            if (pclose(f)) n = n ? n : -1;
+        }
+    }
+    remove(copy);
+    snprintf(to, sizeof to, "%s-wal", copy); remove(to);
+    snprintf(to, sizeof to, "%s-shm", copy); remove(to);
+    return n;
+}
+/* the presets Native Instruments' browsers mark as favourites (Shared/favorites.db3, the ids the NKS database gives
+ * its presets) */
+struct nks_fav { void (*fn)(const char *, void *); void *arg; };
+static void nks_fav_line(char *line, void *arg) {
+    struct nks_fav *a = arg; char path[3200];
+    if (nks_path(line, path, sizeof path)) a->fn(path, a->arg);
+}
+int plat_nks_favourites(void (*fn)(const char *path, void *arg), void *arg) {
+    char fav[1200], db[1200];
+    snprintf(fav, sizeof fav, "%s/Library/Application Support/Native Instruments/Shared/favorites.db3", plat_home());
+    nks_db(db, sizeof db);
+    if (access(db, R_OK)) return 0;
+    struct nks_fav a = {fn, arg};
+    return plat_sqlite_rows(fav, db, "select s.file_name from k.k_sound_info s join favorites f on f.id = s.favorite_id "
+                                     "where s.file_ext in ('nksf', 'nksfx')", nks_fav_line, &a);
+}
+void plat_real_path(const char *path, char *out, size_t n) {
+    char real[PATH_MAX];
+    snprintf(out, n, "%s", realpath(path, real) ? real : path);
 }
 
 int plat_asks_permission(const char *path) {
