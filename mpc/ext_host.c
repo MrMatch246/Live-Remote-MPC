@@ -385,6 +385,7 @@ static struct {
     double begin_t;
     int wrote;              /* a result went to Live: it changed */
     int ending;             /* 1 apply, 2 discard, 3 Keep + Next sent: waiting for XS done / next */
+    int next_clip;          /* Keep + Next: the clip alone (else its time on every track) */
     int next_wait;          /* Keep + Next: the tool goes on on the duplicate once its notes are here (pr) */
     double next_t;
     double end_t, end_first_t;
@@ -669,14 +670,15 @@ static void xs_end(int apply) {   /* Apply (1) or Cancel (0) */
     xs_changed();
 }
 
-/* ---- Keep + Next (a Generate page): Apply, the clip duplicated right after itself (the script places it: see
- * xsession.py), and the same tool, its page and its state go on there with a new roll ---- */
-static void xs_keep_next(void) {
+/* ---- Keep + Next (a Generate page): Apply, the clip's time again right after it on every track (or the clip alone;
+ * the script places it: see xsession.py), and the same tool, its page and its state go on in the clip's copy with a
+ * new roll ---- */
+static void xs_keep_next(int clip_only) {
     if (!xs.open || xs.ending || xs.next_wait || xs.point != LRX_GENERATE) return;
     if (!xs.begun || (!xs.wrote && xs.sent_seq == 0)) { ui_flash("Nothing made yet to keep"); return; }
     if (xs.sent_seq != xs.seq) xs_send_result();
-    xs.ending = 3; xs.end_t = xs.end_first_t = now_s();
-    live_cmd("xs_next %d %d %s", xs.sid, xs.seq, xs.name);
+    xs.ending = 3; xs.next_clip = clip_only; xs.end_t = xs.end_first_t = now_s();
+    live_cmd("xs_next %d %d %s %s", xs.sid, xs.seq, clip_only ? "clip" : "time", xs.name);
     xs_changed();
 }
 static void xs_applied_tool(void) {   /* the tool may keep what it made (a history) */
@@ -849,7 +851,8 @@ static void xs_tick(double t) {
             xs.end_t = t;
             if (xs.ending != 2) {
                 if (xs.acked_seq < xs.seq) xs_send_result();
-                live_cmd("%s %d %d %s", xs.ending == 3 ? "xs_next" : "xs_commit", xs.sid, xs.seq, xs.name);
+                if (xs.ending == 3) live_cmd("xs_next %d %d %s %s", xs.sid, xs.seq, xs.next_clip ? "clip" : "time", xs.name);
+                else live_cmd("xs_commit %d %d %s", xs.sid, xs.seq, xs.name);
             }
             else live_cmd("xs_cancel %d %s", xs.sid, xs.name);
         }

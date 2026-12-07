@@ -171,8 +171,10 @@ enum lrx_command {
     LRX_CMD_APPLY = 3,     /* Apply the result (Generate) */
     LRX_CMD_CANCEL = 4,    /* Cancel: the clip as it was (Generate) */
     LRX_CMD_CLOSE = 5,     /* close the page (LRX_PAGE; a Generate page: as Cancel) */
-    LRX_CMD_KEEP_NEXT = 6  /* Keep + Next (a Generate page's own button): Apply, then the session goes on in a
-                              duplicate of the clip right after it with a new roll (lrx_tool.next) */
+    LRX_CMD_KEEP_NEXT = 6, /* Keep + Next (a Generate page's own button): Apply, then the clip's time again right
+                              after it on every track (Session: its scene), and the session goes on in the clip's
+                              copy with a new roll (lrx_tool.next) */
+    LRX_CMD_KEEP_NEXT_CLIP = 7   /* Keep + Next with the clip alone duplicated (the other tracks stay as they are) */
 };
 
 /* ---- Pads, Perform, Page (ABI defined; see docs/extensions.md for the host's state) ---- */

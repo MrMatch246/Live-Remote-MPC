@@ -115,7 +115,7 @@ An extension's own page over both panes (as Home or Settings), drawn entirely by
   value text, position of the arc), `turn()`, `bank_name()`. The keys keep their meaning; nothing outside the page
   changes.
 - Host services: `set_value()` (one of the tool's declared parameters) and `command()`: `LRX_CMD_RUN`,
-  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`, `LRX_CMD_KEEP_NEXT` (section 5).
+  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`, `LRX_CMD_KEEP_NEXT` and `LRX_CMD_KEEP_NEXT_CLIP` (section 5).
 - **An `LRX_PAGE` tool** is a tile on Home; - closes its page.
 - **A Transform / Generate tool with `LRX_T_OWN_PAGE`** opens its page in place of the parameter cells, from the
   same places (the Clip view's tab, the Session, the Song). The session is the same: `run()` may return -1 until the
@@ -142,13 +142,20 @@ The host owns it; a tool only computes.
    result once; the MPC shows "Applied" / "Discarded" when that is done.
 4. Leaving the tool otherwise asks Apply / Discard (or follows Settings > Leaving unapplied tools); see
    design.md, section 19.
-5. **Keep + Next** (a Generate page's own button: `command(LRX_CMD_KEEP_NEXT)`): Apply, then the clip is duplicated
-   right after itself as a step of its own ("<track>: Duplicate clip"), and the same tool, its page and its state go
-   on in a new session on the duplicate with a new seed; the tool's optional `next()` sets up rolls that are not the
-   seed's (Melody Gen: new chords, a new groove). Arrangement: at the clip's end; a clip in that place is never
-   overwritten (applied, no next clip, the page closes); an arrangement loop on exactly the clip moves on with it.
-   Session: the next free slot below (a new scene right below when none is free); a playing clip hands over to the
-   duplicate. Undo takes back the duplicate's result, then the duplicate, then the kept result, each in turn.
+5. **Keep + Next** (a Generate page's own button): Apply, then as a step of its own the clip's time again right after
+   it, and the same tool, its page and its state go on in a new session on the clip's copy with a new seed; the
+   tool's optional `next()` sets up rolls that are not the seed's (Melody Gen: new chords, a new groove).
+   - `LRX_CMD_KEEP_NEXT`, the whole time ("Duplicate time"): every track's clips (and parts of clips) in the span are
+     copied right after it, so what plays with the clip goes on with its copy. The span is the clip's, or the
+     arrangement loop's when the loop covers the clip (the loop then moves on with it). Live's API cannot insert time:
+     nothing later moves and nothing is overwritten; a track with a clip in that place keeps it and gets no copy, and
+     the clip's own track must be free there (else: applied, no next clip, the page closes). Session: Live's
+     Duplicate Scene ("Session: Duplicate scene"), the new scene right below.
+   - `LRX_CMD_KEEP_NEXT_CLIP`, the clip alone ("<track>: Duplicate clip"): at the clip's end, never over another clip;
+     a loop on exactly the clip moves on with it. Session: the next free slot below (a new scene right below when
+     none is free).
+   A playing Session clip hands over to its copy (its scene, or the clip). Undo takes back the copy's result, then
+   the duplicate, then the kept result, each in turn.
 
 ## 6. State
 `lrx_host` offers small persistent blobs per extension (up to 64 KB each), by key:

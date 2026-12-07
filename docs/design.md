@@ -484,9 +484,9 @@ extension points and how to build one: [extensions.md](extensions.md).
 - **Pages**: an extension can have a page of its own over both panes, drawn by itself (its artwork, its controls), with
   its buttons on the action row and its own Q-Link banks: a page alone is a tile on Home; a Generate (or Transform)
   tool can open its page in place of the parameter cells, and its session (Apply, Cancel, the leave sheet) is the
-  same. A Generate page can offer **Keep + Next** among its own buttons (Melody Gen does): Apply, the clip duplicated right after itself (arrangement: never over
-  another clip; Session: the next free slot below), and the page goes on there with a new roll (extensions.md,
-  section 5).
+  same. A Generate page can offer **Keep + Next** among its own buttons (Melody Gen does): Apply, the clip's time again right after it on every track (Session: its
+  scene; or the clip alone), never over another clip, and the page goes on in the clip's copy with a new roll
+  (extensions.md, section 5).
 
 ### Planned extension points (not built)
 Ideas for further points; the interface is open for them, nothing of this exists yet:

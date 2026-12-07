@@ -12,15 +12,16 @@
 #                                                    pitch:start:duration:velocity:mute:chance:velocity range:release
 #   xs_commit <sid> <seq> <name>                     Apply: result seq stays, as one undo step named <name>
 #   xs_cancel <sid> <name>                           Cancel: the clip back as it was (a created clip deleted)
-#   xs_next <sid> <seq> <name>                       Keep + Next: Apply, then the clip duplicated right after itself
-#                                                    as a step of its own (see _duplicate); the MPC goes on there
+#   xs_next <sid> <seq> time|clip <name>             Keep + Next: Apply, then as a step of its own the time again
+#                                                    right after (time: every track, see _duplicate_time) or the clip
+#                                                    alone (clip: see _duplicate); the MPC goes on in the clip's copy
 # Answers (state lines):
 #   XS <sid> ok <seq>        result seq is in Live
 #   XS <sid> held            an MPC command that makes an undo step arrived while the session is open: it waits until
 #                            the MPC applies or cancels (so the session stays one step of its own)
 #   XS <sid> ending          the end is being made (its steps undone, the duplicate): "done" / "next" follows
 #   XS <sid> done apply|discard   the session ended
-#   XS <sid> next <start>    Keep + Next: applied, and the duplicate is at <start> on the same track (arrangement
+#   XS <sid> next <start>    Keep + Next: applied, and the clip's copy is at <start> on the same track (arrangement
 #                            start, or -(scene + 1))
 #   XS <sid> next - busy|gone|failed   applied, no duplicate: a clip is in its place, the clip went, Live refused
 #   XS <sid> gone            the session is unknown or its clip went: the MPC closes it
@@ -99,6 +100,7 @@ class Session(object):
         self.final = None           # the last result written (its fields), what Apply keeps
         self.input = None           # the ids of the notes the result replaces, as the clip had them
         self.next = False           # Keep + Next: the clip is duplicated after the Apply
+        self.next_mode = "time"     # ... with the time on every track (time) or alone (clip)
         self.written = set()        # the ids of every note the session wrote
         self.t = now                # the MPC's last word about it
 
@@ -197,8 +199,11 @@ class XSessions(object):
             return self._try_apply(s)
         if op in ("xs_commit", "xs_next"):
             seq = int(w[2])
-            s.name = " ".join(w[3:]) or s.name
             s.next = op == "xs_next"
+            if s.next and len(w) > 3 and w[3] in ("time", "clip"):
+                s.next_mode = w[3]
+                w = w[:3] + w[4:]
+            s.name = " ".join(w[3:]) or s.name
             if s.wrote and s.applied < seq and seq in s.puts and self._clock() - s.puts[seq][2] < 1.0:
                 return []   # its last parts may still come (the MPC repeats the commit)
             return self._end(s, True)
@@ -353,11 +358,70 @@ class XSessions(object):
         self._dup = None
         s = d["s"]
         try:
-            at, why = self._duplicate(s)
+            at, why = (self._duplicate_time if s.next_mode == "time" else self._duplicate)(s)
         except Exception as e:  # noqa: BLE001
             self._log("xs duplicate: %r" % (e,))
             at, why = None, "failed"
         return self._done_lines(s, True, "next - %s" % why if at is None else "next %.4f" % at)
+
+    def _duplicate_time(self, s):
+        """the applied clip's time again right after itself on every track, so what plays with it goes on with its
+        copy, as one step "Duplicate time" (Session: "Session: Duplicate scene"). (start of the clip's copy, None), or
+        (None, why).
+        Arrangement: the span is the clip's, or the arrangement loop's when the loop covers the clip; every clip (or
+        part of one) in it is copied by Live's own duplicate to the span right after. Live's API cannot insert time, so
+        nothing later moves and nothing is overwritten: a track with a clip in that place keeps it and gets no copy;
+        the clip's own track must be free there (else busy). A loop that covers the clip moves on with it.
+        Session: Live's Duplicate Scene (the scene again right below, every track); a playing clip hands over to the
+        new scene (launched, quantized as a press of it)."""
+        h, j = self._h, self._h._journal
+        c = self._clip(s)
+        if c is None:
+            return None, "gone"
+        t, song = s.track, h._song
+        act = (lambda name, run, extra: j.action(name, run, extra=extra)) if j is not None else (lambda name, run, extra: run())
+        if s.where == "slot" or s.start < 0:
+            scene = int(s.start) if s.where == "slot" else int(round(-s.start)) - 1
+            playing = bool(getattr(t.clip_slots[scene], "is_playing", False))
+            act("Session: Duplicate scene", lambda: song.duplicate_scene(scene), [h._session_reader()])
+            if playing:
+                song.scenes[scene + 1].fire()
+            return -(scene + 2.0), None
+        e = 1e-6
+        a, b = c.start_time, c.end_time
+        looped = bool(getattr(song, "loop", False)) and song.loop_start <= a + 1e-3 and song.loop_start + song.loop_length >= b - 1e-3
+        a0, b0 = (song.loop_start, song.loop_start + song.loop_length) if looped else (a, b)
+        span = b0 - a0
+
+        def free(tr):
+            return not any(x.start_time < b0 + span - e and x.end_time > b0 + e for x in tr.arrangement_clips)
+
+        if not free(t):
+            return None, "busy"
+        targets = [(i, tr) for i, (kind, tr) in enumerate(h._tracks)
+                   if kind == "t" and not tr.is_foldable and free(tr)]   # (groups hold no clips of their own)
+
+        def copy():
+            for i, tr in targets:
+                for x in [x for x in tr.arrangement_clips if x.start_time < b0 - e and x.end_time > a0 + e]:
+                    if x.start_time >= a0 - e and x.end_time <= b0 + e:   # whole: Live's duplicate
+                        tr.duplicate_clip_to_arrangement(x, x.start_time + span)
+                    else:   # a part of it (it begins before or ends after the span)
+                        kf, kt = max(0.0, a0 - x.start_time), min(x.end_time, b0) - x.start_time
+                        h._clip_edit(i, x.start_time, i, x.start_time + kf + span, kf, kt, copy=True)
+
+        def run():
+            h._keeping_live_view(copy)
+            if looped:
+                try:
+                    song.loop_start = b0   # (Live refuses a loop past the Set's end; the copies make room for it)
+                except RuntimeError as e:
+                    self._log("xs next: the loop stays: %r" % (e,))
+
+        act("Duplicate time", run, h._clips_of(*[i for i, _ in targets]))
+        if not any(abs(x.start_time - (a + span)) < 1e-3 for x in t.arrangement_clips):
+            return None, "failed"
+        return a + span, None
 
     def _duplicate(self, s):
         """the applied clip again right after itself on its track, as Live's own Duplicate does it, as one step
