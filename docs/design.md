@@ -141,6 +141,13 @@ on top with the locators and the loop brace.
   ruler a tap sets the playhead (Play starts there) and a drag makes a time selection in whole bars. Long press: a
   track's name (Colour, Fold, Duplicate), a clip (Activate, Edit, Duplicate, Copy, Paste after, Colour), an empty
   place (Paste, Locator, MIDI Clip).
+- **Clipboard**: Copy in a clip's popup, here or in the Session, holds that clip. Paste places a copy (one undo step)
+  at the held place and track, after the held clip, or in a held empty Session slot; in the arrangement what it covers
+  is replaced, as a clip dragged there in Live. A Session clip goes into the arrangement as Live's own duplicate; an
+  arrangement clip into a slot is made again from its data (notes, loop, markers, signature, name, colour; audio: its
+  file, warping, warp markers, gain, pitch), since Live's API has no duplicate that way: its clip envelopes stay behind.
+- **MIDI Clip** (an empty place's popup): 4 bars at the held place; 2 or 1 bar when 4 would reach the next clip.
+- **Clip length**: lanes tall enough show a clip's length (bars.beats, as Live writes lengths) at its top left.
 - **Wheel**: the selected track; Shift: the next / previous group, return track or Main. **Press**: Track level.
 - **+**: Add MIDI Track, Audio Track (after the selected track), Return Track.
 - **Copy**: with a time selection, its clips copied right after it on every track; else a carry of the selected clip
@@ -156,6 +163,7 @@ on top with the locators and the loop brace.
 
 ### 6.2 Track level
 One track large with its clips, its neighbours as thin strips. Two modes in the action row:
+- Each clip's name bar shows its length (bars.beats) left of its name.
 - **Select**: the wheel walks the track's clips in time order, a tap selects one, a double tap on a clip's name bar
   enters Edit and on its body opens the Clip view. Shift + wheel: the previous / next track.
 - **Edit**: the selected clip can be dragged (also to a neighbour track; red over another clip: a wheel press places
@@ -203,10 +211,13 @@ One track large with its clips, its neighbours as thin strips. Two modes in the 
 ### 6.4 Session (Shift + Main)
 The clip grid: tracks across, scenes down, the scene column on the right, stop buttons and Stop All.
 - **Touch**: a slot's button launches its clip (on an armed track's empty slot: records; else stops the track); a tap
-  selects a slot, a second tap opens its clip in the Clip view; the selected clip can be dragged to another slot; a
-  scene's button launches it.
+  selects a slot, a second tap opens its clip in the Clip view; a clip dragged to another slot moves there (Shift +
+  drag: a copy; onto a clip: it replaces it, as in Live); a scene's button launches it.
+- **Long press**: a clip: **Copy** (the clipboard, section 6.1) and **Copy to playhead**, a copy into the arrangement
+  at the playhead on the clip's track, which reads **Overwrite at playhead** when it would cover a clip there (no
+  question: the label says it); an empty slot: **Paste** when a clip is copied.
 - **Wheel**: the scene; Shift: the track (past the last: the scene column). **Press**: launch the selected scene.
-- **+**: a new MIDI clip of the Length in an empty slot; in the scene column a new scene. **Copy** carries a copy of the
+- **+**: a new MIDI clip of the Length (free: 4 bars) in an empty slot; in the scene column a new scene. **Copy** carries a copy of the
   clip (or duplicates the scene); **Shift + Copy** deletes the clip or scene; **Erase** clears a MIDI clip's notes.
 - **Pads**: Shift + Main held makes the pads launch the 4 x 4 window in the gold frame (a double press latches; also
   the action row's Launch Pads); Pad Bank A-D chooses the four scenes. Live's Session view shows a box around the

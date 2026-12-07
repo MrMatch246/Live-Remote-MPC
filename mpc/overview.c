@@ -44,6 +44,8 @@ static struct song {
     int tv;   /* the track list's version (TV): commands name it */
 } song, stage;
 static int have_structure, model_dirty, structure_new;
+static void clip_len_text(double len, char *b, size_t n);
+#define OV_LEN_LANE 40   /* the Song's lanes from this height show a clip's length */
 /* A clip's region turned by the wheel (Track level: Loop start / end) or a Q-Link (the Clip tab): shown at once, sent
  * to Live as ONE command once the turn rests (as a trim is placed), so the turn is one undo step: Live does not keep
  * a clip's loop and length changes made over several ticks in one step. Until Live's
@@ -675,6 +677,14 @@ static void draw_overview(int focused) {
                 draw_clip_content(c, x0 < tx ? tx : x0, x1 > SW ? SW : x1, y + 5, lane - 10, ppb);
                 ta_start = keep; content_ink = 0;
             }
+            if (lane >= OV_LEN_LANE) {   /* tall enough: its length in a tab of its colour at the top left */
+                char lb[16]; clip_len_text(c->end - c->start, lb, sizeof lb);
+                int tw = text_width(&font_small, lb) + 10, th = font_small.height + 2;
+                if (x1 - x0 >= tw + 6) {
+                    fill(x0, y + 2, tw, th, cc);
+                    text(&font_small, x0 + 5, y + 3, lb, 0x111111);
+                }
+            }
             if (ov_ctx_clip == k) rframe(x0, y + 1, x1 - x0, lane - 3, 4, 2, 0xFFFFFF);
         }
         if (auto_on) {   /* the row's height is the range; the parameter's name at the clip area's left edge, at every
@@ -851,6 +861,16 @@ static void playhead_text(char *b, size_t n) {   /* bar.beat, like Live's arrang
 static int clip_one_loop(const struct m_clip *c) {
     return c->looping && fabs(c->start_marker - c->loop_start) < 1e-3 && fabs(c->loop_end - c->loop_start - (c->end - c->start)) < 1e-3;
 }
+/* a clip's length as Live writes lengths: bars.beats (and .sixteenths when not on a beat), in the Set's signature */
+static void clip_len_text(double len, char *b, size_t n) {
+    double bar = tp.den > 0 ? tp.num * 4.0 / tp.den : 4, beat = tp.den > 0 ? 4.0 / tp.den : 1;
+    if (len < 0) len = 0;
+    len += 1e-6;
+    int br = (int)floor(len / bar); double r = len - br * bar;
+    int bt = (int)floor(r / beat); r -= bt * beat;
+    int sx = (int)floor(r / 0.25);
+    if (sx) snprintf(b, n, "%d.%d.%d", br, bt, sx); else snprintf(b, n, "%d.%d", br, bt);
+}
 /* arrangement offset t (beats into the clip) -> clip time, following Live's looping */
 static double clip_time(const struct m_clip *c, double t) {
     if (!c->looping) return c->start_marker + t;
@@ -977,7 +997,14 @@ static void ta_draw_lane(int track, int y, int h, int dim) {
                     draw_clip_content(c, x0, x1, y + nb + 6, h - nb - 12, ppb);
                     content_ink = 0;
                 }
-                if (!dim && x1 - x0 > 30) text_fit(&font_small, x0 + 6, text_mid(&font_small, y + 2, edit ? nb - 10 : nb), c->name, 0x111111, x1 - x0 - 10);
+                if (!dim && x1 - x0 > 30) {   /* its length at the top left, then its name */
+                    char lb[16]; clip_len_text(c->end - c->start, lb, sizeof lb);
+                    int ty = text_mid(&font_small, y + 2, edit ? nb - 10 : nb), lw = text_width(&font_small, lb);
+                    if (lw + 16 <= x1 - x0) {
+                        text(&font_small, x0 + 6, ty, lb, shade(cc, 30));
+                        if (x1 - x0 > lw + 40) text_fit(&font_small, x0 + 6 + lw + 10, ty, c->name, 0x111111, x1 - x0 - lw - 26);
+                    } else text_fit(&font_small, x0 + 6, ty, c->name, 0x111111, x1 - x0 - 10);
+                }
                 continue;
             }
             if (edit) for (int gx = x0 + (x1 - x0) / 2 - 12; gx <= x0 + (x1 - x0) / 2 + 12; gx += 6)   /* grip: it can be taken */

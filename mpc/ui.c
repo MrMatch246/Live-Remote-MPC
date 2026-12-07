@@ -2008,7 +2008,7 @@ static void tracks_remapped(const int *map, int oldn) {
         if (a || b) { es_cancel(); toast("Carry ended: its track was deleted in Live"); }
     }
     if (remap_one(map, oldn, &clipboard.track)) clipboard.valid = 0;
-    if (pr.open && remap_one(map, oldn, &pr.track)) { pr.open = 0; toast("Its track was deleted in Live"); }
+    if (pr.open && remap_one(map, oldn, &pr.track)) cl_clip_gone();   /* its track deleted: the clip with it */
     remap_one(map, oldn, &pr_stage.track);
     remap_one(map, oldn, &cv_track);
     remap_one(map, oldn, &io.track);

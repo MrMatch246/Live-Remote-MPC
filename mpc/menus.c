@@ -3,6 +3,7 @@
  * action row or on a key. It opens on
  *   - a track name in the Song's overview: colour, fold, duplicate, delete
  *   - a clip, or an empty spot of a lane: the clip's actions, or Paste, Locator and a new MIDI clip there
+ *   - a Session slot (view_session.c): its clip's Copy and Copy to playhead, or Paste into the empty slot
  *   - a note in the piano roll: velocity, length, duplicate, delete
  * Colour opens the colour page (Live's first palette row); a tap outside closes. It never destroys: deleting
  * is Shift + Copy on the selection, at once and undoable, never a hold. */
@@ -10,12 +11,43 @@
 enum { M_NONE, M_COLOR, M_CTX };
 enum { ACT_TRACK_DUP, ACT_TRACK_DEL, ACT_TRACK_COLOR, ACT_TRACK_FOLD, ACT_NOTE_VEL, ACT_NOTE_LEN, ACT_NOTE_DUP,
        ACT_NOTE_DEL, ACT_CTX_MUTE, ACT_CTX_EDIT, ACT_CTX_DUP, ACT_CTX_COPY, ACT_CTX_PASTE, ACT_CTX_COLOR,
-       ACT_CTX_DELETE, ACT_CTX_LOCATOR, ACT_CTX_NEWCLIP };
+       ACT_CTX_DELETE, ACT_CTX_LOCATOR, ACT_CTX_NEWCLIP, ACT_SS_COPY, ACT_SS_TOARR, ACT_SS_PASTE };
 
-/* clipboard: a clip copied from the popup; Paste places a copy (one undo step) */
-static struct { int valid, track, midi; double start, len; } clipboard;
-/* the popup's target: a track name (trk), a note (piano roll), a clip, or an empty spot (track + beat) */
-static struct { int track, clip, x, y, note, trk; double beat; } ctx;
+/* clipboard: a clip copied from a popup, an arrangement clip (track, start) or a Session clip (session: track, scene);
+ * Paste places a copy (one undo step): into the arrangement at a held place, after a held clip, or into an empty
+ * Session slot. It names its source: a source moved or deleted since is not pasted. */
+static struct { int valid, session, track, scene, midi; double start, len; } clipboard;
+/* the popup's target: a track name (trk), a note (piano roll), a clip, an empty spot (track + beat), or a Session
+ * slot (ss_track >= 0: ss_track, ss_scene; ss_clip: it holds a clip) */
+static struct { int track, clip, x, y, note, trk, ss_track, ss_scene, ss_clip; double beat; } ctx = {.ss_track = -1};
+/* the Session's (view_session.c) */
+static const char *ss_slot_name(int track, int scene);
+static const char *ss_scene_name(int idx);
+static double ss_clip_len_of(int track, int scene);   /* the clip's length in beats (its loop when looped); <0 unknown */
+static int ss_clip_midi_of(int track, int scene);
+/* a place of the arrangement: [a, b) free of clips on the track */
+static int arr_free(int track, double a, double b) {
+    for (int k = 0; k < song.nc; k++) {
+        const struct m_clip *c = &song.c[k];
+        if (c->track == track && c->end > c->start && c->start < b - 1e-6 && c->end > a + 1e-6) return 0;
+    }
+    return 1;
+}
+/* a new MIDI clip at a place of the arrangement: 4 bars, else 2, else 1 when the longer one would cover a clip; when
+ * even a bar would, up to the next clip */
+static double new_clip_len(int track, double at) {
+    double bar = tp.den > 0 ? tp.num * 4.0 / tp.den : 4;
+    for (int bars = 4; bars >= 1; bars /= 2) if (arr_free(track, at, at + bars * bar)) return bars * bar;
+    double next = 1e12;
+    for (int k = 0; k < song.nc; k++)
+        if (song.c[k].track == track && song.c[k].start >= at - 1e-6 && song.c[k].start < next) next = song.c[k].start;
+    return next - at >= 0.25 && next < at + bar ? next - at : bar;
+}
+/* a Session clip copied to the arrangement at the playhead on its own track: whether that covers a clip there */
+static int ss_toarr_covers(int track, int scene) {
+    double len = ss_clip_len_of(track, scene);
+    return !arr_free(track, tp.pos, tp.pos + (len > 0 ? len : 1e-3));
+}
 struct mitem { const char *label; int arg, flags; };
 
 /* the first row of Live's clip / track colour palette (Live snaps any colour to its palette) */
@@ -44,6 +76,20 @@ static void menu_build(int m) {
         add("Colour", ACT_TRACK_COLOR, 0);
         if (tr && tr->kind == 'g') add(tr->fold ? "Unfold" : "Fold", ACT_TRACK_FOLD, 0);
         add("Duplicate", ACT_TRACK_DUP, 0);
+    } else if (ctx.ss_track >= 0) {   /* a Session slot */
+        const char *nm = ss_slot_name(ctx.ss_track, ctx.ss_scene);
+        if (ctx.ss_clip) {
+            snprintf(mtitle, sizeof mtitle, "%s", nm[0] ? nm : ss_clip_midi_of(ctx.ss_track, ctx.ss_scene) ? "MIDI clip" : "Clip");
+            add("Copy", ACT_SS_COPY, 0);
+            /* the label says it: placed over what is there (Live's own placement), no question */
+            add(ss_toarr_covers(ctx.ss_track, ctx.ss_scene) ? "Overwrite at playhead" : "Copy to playhead", ACT_SS_TOARR, 0);
+        } else {
+            const char *sn = ss_scene_name(ctx.ss_scene);
+            const char *tn = ctx.ss_track < song.nt ? song.t[ctx.ss_track].name : "";
+            if (sn[0]) snprintf(mtitle, sizeof mtitle, "%s \xc2\xb7 %s", tn, sn);
+            else snprintf(mtitle, sizeof mtitle, "%s \xc2\xb7 Scene %d", tn, ctx.ss_scene + 1);
+            if (clipboard.valid) add("Paste", ACT_SS_PASTE, 0);
+        }
     } else if (ctx.note >= 0) {
         snprintf(mtitle, sizeof mtitle, "%s", pr_note_title());
         add("Velocity", ACT_NOTE_VEL, 0);
@@ -76,8 +122,8 @@ static int item_icon(const struct mitem *it) {   /* -1: text only */
     case ACT_NOTE_LEN: return ICON_LENGTH;
     case ACT_CTX_MUTE: return ICON_MUTE;
     case ACT_CTX_EDIT: return ICON_DRAW;
-    case ACT_CTX_COPY: return ICON_COPY;
-    case ACT_CTX_PASTE: return ICON_PASTE;
+    case ACT_CTX_COPY: case ACT_SS_COPY: case ACT_SS_TOARR: return ICON_COPY;
+    case ACT_CTX_PASTE: case ACT_SS_PASTE: return ICON_PASTE;
     case ACT_CTX_LOCATOR: return ICON_LOCATOR;
     case ACT_CTX_NEWCLIP: return ICON_PIANO;
     }
@@ -93,6 +139,10 @@ static void menu_panel(int m, int *x, int *y, int *w, int *h) {
     case M_COLOR: *w = 8 * 110 + 40; *h = HDR + 2 * 110 + 30; *x = (SW - *w) / 2; *y = MENU_TOP + 60; break;
     case M_CTX:   /* beside the finger, kept on screen */
         *w = 300; *h = HDR + mn * CTX_ROW + 12;
+        for (int i = 0; i < mn; i++) {   /* as wide as its longest entry needs (icon, text, margins) */
+            int need = text_width(&font_small, mi[i].label) + 84;
+            if (need > *w) *w = need > SW / 2 ? SW / 2 : need;
+        }
         *x = ctx.x + 24; if (*x + *w > SW - 8) *x = ctx.x - 24 - *w; if (*x < 8) *x = 8;
         *y = ctx.y - HDR - CTX_ROW / 2; if (*y + *h > SH - 8) *y = SH - 8 - *h; if (*y < MENU_TOP + 4) *y = MENU_TOP + 4;
         break;
@@ -177,15 +227,33 @@ static void menu_act(int a) {
     case ACT_CTX_COPY:
         if (ctx.clip >= 0) {
             const struct m_clip *cc = &song.c[ctx.clip];
-            clipboard.valid = 1; clipboard.track = cc->track; clipboard.start = cc->start; clipboard.len = cc->end - cc->start; clipboard.midi = cc->midi;
+            clipboard.valid = 1; clipboard.session = 0; clipboard.track = cc->track; clipboard.start = cc->start;
+            clipboard.len = cc->end - cc->start; clipboard.midi = cc->midi;
+            toast("Copied: Paste places it (hold a place, a clip or an empty slot)");
         }
         break;
     case ACT_CTX_PASTE: {
         int dt = ctx.clip >= 0 ? song.c[ctx.clip].track : ctx.track;
         double pos = ctx.clip >= 0 ? song.c[ctx.clip].end : ctx.beat;
-        if (clipboard.valid && dt >= 0) live_cmd("clip_paste %d %.4f %d %.4f", clipboard.track, clipboard.start, dt, pos);
+        if (!clipboard.valid || dt < 0) break;
+        if (clipboard.session) live_cmd("clip_s2a %d %d %d %.4f", clipboard.track, clipboard.scene, dt, pos);
+        else live_cmd("clip_paste %d %.4f %d %.4f", clipboard.track, clipboard.start, dt, pos);
         break;
     }
+    case ACT_SS_COPY:
+        clipboard.valid = 1; clipboard.session = 1; clipboard.track = ctx.ss_track; clipboard.scene = ctx.ss_scene;
+        clipboard.start = 0; clipboard.len = ss_clip_len_of(ctx.ss_track, ctx.ss_scene);
+        clipboard.midi = ss_clip_midi_of(ctx.ss_track, ctx.ss_scene);
+        toast("Copied: Paste places it (hold a place, a clip or an empty slot)");
+        break;
+    case ACT_SS_TOARR:   /* at the playhead (where Play starts), on the clip's own track */
+        live_cmd("clip_s2a %d %d %d %.4f", ctx.ss_track, ctx.ss_scene, ctx.ss_track, tp.pos);
+        break;
+    case ACT_SS_PASTE:
+        if (!clipboard.valid) break;
+        if (clipboard.session) live_cmd("gcdup %d %d %d %d", clipboard.track, clipboard.scene, ctx.ss_track, ctx.ss_scene);
+        else live_cmd("clip_a2s %d %.4f %d %d", clipboard.track, clipboard.start, ctx.ss_track, ctx.ss_scene);
+        break;
     case ACT_CTX_COLOR:   /* the popup's clip, wherever it is (the selection stays as it is) */
         if (ctx.clip >= 0) { color_track = song.c[ctx.clip].track; color_start = song.c[ctx.clip].start; }
         color_for_clip = 1; menu_close_now(); menu_show(M_COLOR); return;
@@ -194,7 +262,7 @@ static void menu_act(int a) {
         live_cmd("cue_add %.4f", ctx.beat);
         if (tp.playing) toast("Locator at the playhead");
         break;
-    case ACT_CTX_NEWCLIP: if (t >= 0) live_cmd("clip_new %d %.4f %.4f", t, ctx.beat, 4.0); break;
+    case ACT_CTX_NEWCLIP: if (t >= 0) live_cmd("clip_new %d %.4f %.4f", t, ctx.beat, new_clip_len(t, ctx.beat)); break;
     case ACT_NOTE_VEL: pr_edit_mode(1); break;
     case ACT_NOTE_LEN: pr_edit_mode(0); break;
     case ACT_NOTE_DUP: pr_duplicate(); break;
@@ -208,7 +276,7 @@ static void menu_act(int a) {
 static int ctx_open(int x, int y) {
     lr_stage = "ctx open";
     int track = -1, clip = -1; double beat = 0;
-    ctx.trk = 0;
+    ctx.trk = 0; ctx.ss_track = -1;
     if ((main_sub == MAIN_OVERVIEW) && x < OV_NAMES && y >= OV_Y + OV_RULER) {   /* a track name: the track popup */
         int v = ov_scroll + (y - OV_Y - OV_RULER - 2) / ov_lane();
         if (v < 0 || v >= ov_nvis) return 0;
@@ -245,12 +313,25 @@ static int ctx_open(int x, int y) {
 static int ctx_open_note(int x, int y) {   /* long press on a note in the piano roll */
     int i = pr_long_press_take();
     if (i < 0) return 0;
-    ctx.track = -1; ctx.clip = -1; ctx.note = i; ctx.trk = 0; ctx.x = x; ctx.y = y;
+    ctx.track = -1; ctx.clip = -1; ctx.note = i; ctx.trk = 0; ctx.x = x; ctx.y = y; ctx.ss_track = -1;
     if (menu_open) menu_close_now();
     menu_show(M_CTX);
     return 1;
 }
-static void ctx_closed(void) { if (ov_ctx_clip >= 0) { ov_ctx_clip = -1; model_dirty = 1; } }
+/* long press on a Session slot (view_session.c): its clip's popup, or Paste into an empty slot (only when there is
+ * something to paste). Returns 1 when it opened. */
+static int ctx_open_session(int x, int y, int track, int scene, int has_clip) {
+    if (!has_clip && !clipboard.valid) return 0;
+    ctx.track = -1; ctx.clip = -1; ctx.note = -1; ctx.trk = 0; ctx.x = x; ctx.y = y; ctx.beat = 0;
+    ctx.ss_track = track; ctx.ss_scene = scene; ctx.ss_clip = has_clip;
+    if (menu_open) menu_close_now();
+    menu_show(M_CTX);
+    return 1;
+}
+static void ctx_session_known(int track, int scene) {   /* the slot's clip details came (its length): the labels again */
+    if (menu_open == M_CTX && ctx.ss_track == track && ctx.ss_scene == scene) { menu_build(M_CTX); model_dirty = 1; }
+}
+static void ctx_closed(void) { ctx.ss_track = -1; if (ov_ctx_clip >= 0) { ov_ctx_clip = -1; model_dirty = 1; } }
 
 /* ---- touch: while the popup is open it takes every finger ---- */
 static int menu_touch_down(int s, int x, int y) {
@@ -289,6 +370,11 @@ static void menu_touch_up(int s) {
 }
 static void menu_tick(double t) {
     if (!menu_open) return;
+    if (menu_open == M_CTX && ctx.ss_track >= 0 && ctx.ss_clip && mn >= 2) {   /* a Session clip's: what is under the
+                                                                                 playhead changes (Live, the playhead) */
+        const char *l = ss_toarr_covers(ctx.ss_track, ctx.ss_scene) ? "Overwrite at playhead" : "Copy to playhead";
+        if (strcmp(mi[1].label, l)) { mi[1].label = l; model_dirty = 1; }
+    }
     if (anim_on) {
         double p = (t - anim_t0) / anim_dur; if (p > 1) p = 1;
         double e = 1 - (1 - p) * (1 - p) * (1 - p);   /* ease out */

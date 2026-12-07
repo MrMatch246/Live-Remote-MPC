@@ -115,7 +115,15 @@ static void pr_touch(void) { pr_dirty_t = now_s(); pr_changed(); }
 static int pr_nsel(void) { int k = 0; for (int i = 0; i < pr.n; i++) k += pr.nt[i].sel; return k; }
 
 /* ---- from Live ---- */
+static void cl_clip_gone(void);   /* view_clip.c */
 static void pr_line(char *l) {
+    if (l[2] == 'G') {   /* PRG <track> <clip start> <track id>: the open clip is gone in Live */
+        int t = -1, tid = -1; double st = 0;
+        if (sscanf(l + 4, "%d %lf %d", &t, &st, &tid) < 2 || !pr.open) return;
+        int mine = tid >= 0 && pr.track_id >= 0 ? tid == pr.track_id : t < 0 || t == pr.track;
+        if (mine && fabs(fin(st) - pr.clip_start) < 1e-3) cl_clip_gone();
+        return;
+    }
     if (l[2] == 'B') {
         pr_stage.n = 0; pr_stage.track_id = -1;
         if (sscanf(l + 4, "%d %lf %lf %lf %lf %lf %d %d", &pr_stage.track, &pr_stage.clip_start, &pr_stage.loop_start, &pr_stage.loop_end,

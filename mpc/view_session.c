@@ -11,8 +11,9 @@
  * move it, wheel press places, - cancels) or duplicate the scene, Shift + Copy = delete the clip / scene, Erase =
  * clear the clip's notes, + = a new clip in the empty slot (MIDI) or a new scene, Q-Links: clip launch settings or
  * the scene's tempo, signature, colour; the action row reaches everything else (Shift + wheel press).
- * Touch: tap a target = launch / stop / record, tap elsewhere = select, double tap = open the clip, drag the selected
- * clip = move it, two fingers = scroll.
+ * Touch: tap a target = launch / stop / record, tap elsewhere = select, double tap = open the clip, drag a clip = move
+ * it (Shift: copy; onto a clip: replaced), long press = the popup (menus.c: Copy, Copy to playhead; Paste into an empty
+ * slot), two fingers = scroll.
  *
  * Data: session.py's lines GH GN GC GK for the window the MPC asks for (gw: the screen's and the pads'). */
 
@@ -174,6 +175,7 @@ static void session_line(char *l) {   /* GH GN GC GK (session.py) */
                    &ss_clip.legato, &ss_clip.vel, &ss_clip.midi, &ss_clip.length, &ss_clip.looping, &ss_clip.colidx) == 10) {
             ss_clip.have = 1; ss_clip.mode = bnd(ss_clip.mode, 0, 3); ss_clip.quant = bnd(ss_clip.quant, 0, 14);
             ss_clip.vel = fin(ss_clip.vel); ss_clip.length = fin(ss_clip.length);
+            ctx_session_known(ss_clip.track, ss_clip.scene);   /* a popup on it: its labels with the length */
         }
     }
     model_dirty = 1;
@@ -221,7 +223,18 @@ static void open_clip_session(int track, int scene);   /* the Clip view (below) 
 static int ss_sel_col(void) { return ss_col_of(tp.sel); }
 static int ss_sel_track_flags(void) { const struct ss_track *t = ss_track_of(tp.sel); return t ? t->flags : 0; }
 static const struct ss_cell *ss_sel_cell(void) { return sv.on_scene ? NULL : ss_cell(tp.sel, ss.sel); }
-static int ss_sel_has_clip(void) { const struct ss_cell *c = ss_sel_cell(); return c && c->col != 0xFFFFFFFF && strchr("cptrq", c->st); }
+static int ss_cell_has_clip(const struct ss_cell *c) { return c && c->col != 0xFFFFFFFF && strchr("cptrq", c->st); }
+static int ss_sel_has_clip(void) { return ss_cell_has_clip(ss_sel_cell()); }
+/* the long-press popup's (menus.c): a Session clip's length (Live's: its loop when looped) and kind; the details come
+ * for the selected slot (GK), which the long press selects */
+static double ss_clip_len_of(int track, int scene) {
+    return ss_clip.have && ss_clip.track == track && ss_clip.scene == scene && ss_clip.length > 0 ? ss_clip.length : -1;
+}
+static int ss_clip_midi_of(int track, int scene) {
+    if (ss_clip.have && ss_clip.track == track && ss_clip.scene == scene) return ss_clip.midi;
+    const struct ss_track *t = ss_track_of(track);
+    return t && (t->flags & SS_MIDI);
+}
 static int ss_clip_is_sel(void) { return ss_clip.have && ss_clip.track == tp.sel && ss_clip.scene == ss.sel && !sv.on_scene; }
 
 static void ss_select(int track, int scene) {   /* track -1: the scene column */
@@ -315,7 +328,9 @@ static void ss_pad_press(int i) {
 
 /* the window: the screen's (while Session is shown) and the pads' (while they launch); asked when it changes and
  * every 2 s (the script may have restarted) */
+static void ss_long_tick(double t);
 static void ss_tick(double t) {
+    if (sv.shown) ss_long_tick(t);
     int ids[MAX_TRACKS], n = ss_columns(ids), want[SS_TRACKS], nw = 0, lo = 1 << 30, hi = -1;
     if (sv.shown) {
         ss_clamp_scroll(n);
@@ -616,6 +631,9 @@ static void ss_draw_grid(int focused) {
     if (sv.carry.on) {
         int k = sv.carry.col - sv.col0, r = sv.carry.row - sv.row0;
         const struct ss_cell *c = ss_cell(sv.carry.track, sv.carry.scene);
+        int ok = ss_col_of(sv.carry.track) - sv.col0, orow = sv.carry.scene - sv.row0;
+        if (!sv.carry.copy && ok >= 0 && ok < SS_COLS && orow >= 0 && orow < sv.nrows)   /* a move: where it leaves, dimmed */
+            ui_dim(x + 4 + ok * sv.cw + 2, gy + 2 + orow * sv.rh + 2, sv.cw - 8, sv.rh - 4);
         if (k >= 0 && k < SS_COLS && r >= 0 && r < sv.nrows) {
             int cx = x + 4 + k * sv.cw + 2, ry = gy + 2 + r * sv.rh + 2;
             if (c && c->col != 0xFFFFFFFF) {
@@ -811,7 +829,7 @@ static void ss_carry_place(void) {
     }
     sv.carry.on = 0; model_dirty = 1;
 }
-static void ss_carry_start(int copy) {
+static void ss_carry_start(int copy) {   /* the selected clip */
     if (!ss_sel_has_clip()) return;
     sv.carry.on = 1; sv.carry.copy = copy; sv.carry.track = tp.sel; sv.carry.scene = ss.sel;
     sv.carry.col = ss_sel_col(); sv.carry.row = ss.sel;
@@ -858,7 +876,7 @@ static void ss_add(void) {   /* +: a new clip in the empty slot (MIDI), a new sc
     if (!c) return;
     if (ss_sel_has_clip()) { ui_flash("Slot has a clip"); return; }
     if (!(ss_sel_track_flags() & SS_MIDI) || (ss_sel_track_flags() & SS_GROUP)) { ui_flash("Not a MIDI track"); return; }
-    live_cmd("gcnew %d %d %d", tp.sel, ss.sel, ss_beats(ss_lengths[sv.len_i] ? ss_lengths[sv.len_i] : 1));
+    live_cmd("gcnew %d %d %d", tp.sel, ss.sel, ss_beats(ss_lengths[sv.len_i] ? ss_lengths[sv.len_i] : 4));   /* free: 4 bars */
 }
 static void ss_copy(void) {
     if (sv.editor) return;
@@ -1111,11 +1129,13 @@ static int ss_touch(int phase, int x, int y) {
             if (steps) { ss_qturn(sv.t_b, sv.t_b == 1 ? -steps * 3 : -steps, 0); sv.t_y0 += steps * px; }
             return 1;
         }
-        if (sv.t_kind == ST_HIT && sv.t_moved && (sv.t_a == SH_SLOT || sv.t_a == SH_TARGET) &&
-            sv.t_b == tp.sel && sv.tap_a == ss.sel && !sv.on_scene && ss_sel_has_clip()) {   /* the selected clip: carry it */
-            ss_carry_start(0); sv.t_kind = ST_CARRY;
+        if (sv.t_kind == ST_HIT && sv.t_moved && (sv.t_a == SH_SLOT || sv.t_a == SH_TARGET) && !sv.carry.on &&
+            ss_cell_has_clip(ss_cell(sv.t_b, sv.tap_a))) {   /* a clip dragged: it is selected and carried (Shift: a copy) */
+            ss_select(sv.t_b, sv.tap_a);
+            ss_carry_start(ui_shift_now()); sv.t_kind = ST_CARRY;
         }
         if (sv.t_kind == ST_CARRY) {
+            if (ui_shift_now() && !sv.carry.copy) { sv.carry.copy = 1; model_dirty = 1; }   /* Shift during the drag: a copy */
             int col, row;
             if (ss_cell_at(x, y, &col, &row)) {
                 int ids[MAX_TRACKS], n = ss_columns(ids);
@@ -1129,7 +1149,7 @@ static int ss_touch(int phase, int x, int y) {
     int kind = sv.t_kind;
     if (kind == ST_SCROLL) { if (!sv.fingers) sv.t_kind = ST_NONE; return 1; }
     sv.t_kind = ST_NONE;
-    if (kind == ST_CARRY) { ss_carry_place(); return 1; }
+    if (kind == ST_CARRY) { if (ui_shift_now()) sv.carry.copy = 1; ss_carry_place(); return 1; }   /* over a clip: replaced */
     if (kind != ST_HIT || sv.t_moved) return 1;
     int hk = sv.t_a; a = sv.t_b; b = sv.tap_a;
     if (sv.carry.on && (hk == SH_SLOT || hk == SH_TARGET)) {   /* carrying (Copy): a tap places it there */
@@ -1172,7 +1192,9 @@ static const char *const ss_help_grid[] = {
     "#On the screen", "",
     "Tap a slot's button", "its left part: launch the clip; on an armed track's empty slot record (Length); else stop the track",
     "Tap a slot", "select it; a second tap soon after: its clip in the Clip view",
-    "Drag the selected clip", "move it to another slot",
+    "Drag a clip", "move it to another slot; Shift + drag: a copy; onto a clip: it replaces it",
+    "Long press a clip", "Copy (for Paste); Copy to playhead: into the arrangement at the playhead on its track (Overwrite at playhead: over what is there)",
+    "Long press an empty slot", "Paste the copied clip (Session or arrangement) into it",
     "Track name", "select the track",
     "Stop buttons", "stop the track's clips; Stop All: every track",
     "Scene", "its button: launch the scene; its name: select it (the scene column)",
@@ -1197,7 +1219,7 @@ static const char *const ss_help_grid[] = {
     "#Action row", "",
     "Grid, Clip", "the tabs: the grid, the clip's launch settings",
     "Record", "record into the selected slot (an armed track)",
-    "Length", "of new and recorded clips: 4 bars at every start, then 8, 16, free, 1, 2",
+    "Length", "of new and recorded clips: 4 bars at every start, then 8, 16, free, 1, 2 (a new clip: free is 4 bars)",
     "Rename, Colour", "the clip's, or in the scene column the scene's",
     "Duplicate, Insert, Capture", "the scene column: duplicate it, a new scene, capture what plays as a scene",
     "Stop All", "stop every clip",
@@ -1225,6 +1247,16 @@ static const char *const *ss_help_now(void) { return sv.editor ? ss_help_editor 
 static int ss_context(char *b, size_t n) {   /* the selected Session clip: track · clip · scene */
     const struct ss_cell *c = ss_sel_cell();
     return ss_sel_has_clip() && c ? clip_context(tp.sel, c->name, 0, 0, ss.sel, b, n) : 0;
+}
+/* a finger resting on a slot: the long-press popup (menus.c) on its clip, or Paste into the empty slot */
+#define SS_LONG_PRESS 0.45
+static void ss_long_tick(double t) {
+    if (sv.fingers != 1 || sv.t_kind != ST_HIT || sv.t_moved || sv.editor || sv.carry.on || menu_open) return;
+    if ((sv.t_a != SH_SLOT && sv.t_a != SH_TARGET) || t - sv.t_t0 < SS_LONG_PRESS) return;
+    int track = sv.t_b, scene = sv.tap_a, has = ss_cell_has_clip(ss_cell(track, scene));
+    sv.t_kind = ST_NONE;   /* the finger's release does nothing more */
+    if (has || clipboard.valid) ss_select(track, scene);
+    ctx_open_session(sv.t_x0, sv.t_y0, track, scene, has);
 }
 static const struct viewdef vw_session = {
     .context = ss_context,

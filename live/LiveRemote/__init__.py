@@ -746,7 +746,7 @@ class LiveRemote(object):
                            "clip_loop_region", "io", "monitor", "clip_mute", "clip_paste", "mute", "solo", "arm",
                            "warp_add", "warp_del", "warp_move", "quantize", "pr_open", "rec_take", "mxv", "mxg",
                            "gw", "gbox", "gl", "gr", "gst", "gsel", "gcnew", "gcdel", "gcerase", "gcdup", "gcmove", "gcset",
-                           "xs_begin"))
+                           "xs_begin", "clip_s2a", "clip_a2s"))
 
     def _run_command(self, w):
         """one command line: "@<version> op ..." is resolved in that version's track list (without
@@ -1248,6 +1248,10 @@ class LiveRemote(object):
         if op == "clip_mute" and n > 2:
             c = self._arr_clip(w[1], w[2])
             return A("%s: Clip %s" % (t, "activated" if c is not None and c.muted else "deactivated"), self._clips_of(w[1]))
+        if op == "clip_s2a" and n > 3:
+            return A("%s: Copy clip to the arrangement" % self._tname(w[3]), self._clips_of(w[3]))
+        if op == "clip_a2s" and n > 4:
+            return A("%s: Paste clip into the Session" % self._tname(w[3]), self._session_reader())
         if op == "clip_paste" and n > 3:
             return A("%s: Paste clip" % self._tname(w[3]), self._clips_of(w[3]))
         if op == "section_dup":
@@ -1566,6 +1570,10 @@ class LiveRemote(object):
             c = next((x for x in t.arrangement_clips if abs(x.start_time - float(w[2])) < 1e-3), None)
             if c is not None:
                 c.muted = not c.muted
+        elif op == "clip_s2a":   # clip_s2a <track> <scene> <dst track> <position>: a Session clip into the arrangement
+            self._session_to_arrangement(int(w[1]), int(w[2]), int(w[3]), float(w[4]))
+        elif op == "clip_a2s":   # clip_a2s <track> <start> <dst track> <scene>: an arrangement clip into a Session slot
+            self._arrangement_to_slot(int(w[1]), float(w[2]), int(w[3]), int(w[4]))
         elif op == "clip_paste":   # clip_paste <src track> <src start> <dst track> <position>: a copy, one undo step
             st = self._tracks[int(w[1])][1]
             c = next((x for x in st.arrangement_clips if abs(x.start_time - float(w[2])) < 1e-3), None)
@@ -1889,7 +1897,7 @@ class LiveRemote(object):
     # clip to write back) is put back in the next tick it shows in (_view_tick): other surfaces see that change and
     # its return about one tick (~0.1 s) apart.
     ARR_EDIT_OPS = frozenset(("clip_move", "clip_new", "clip_audio", "clip_dup", "clip_split", "clip_paste",
-                              "section_dup", "clip_edit", "pr_add", "rec_take"))
+                              "section_dup", "clip_edit", "pr_add", "rec_take", "clip_s2a"))
     VIEW_WINDOW = 0.6   # seconds after an edit in which Live's late moves are put back (within 0.15 s)
 
     def _live_view(self):
@@ -2266,6 +2274,90 @@ class LiveRemote(object):
             return False
         return True
 
+    def _session_to_arrangement(self, ti, scene, dti, pos):
+        """a Session clip copied into the arrangement of track dti at pos, as Live's own duplicate does (Live's
+        Track.duplicate_clip_to_arrangement takes Session clips too): the clip keeps all its data, and what it covers
+        there is replaced, as a clip dragged there in Live does. One undo step."""
+        src, dst = self._tracks[ti][1], self._tracks[dti][1]
+        slots = list(src.clip_slots)
+        if not (0 <= scene < len(slots)) or not slots[scene].has_clip:
+            self._send(["CX clip_s2a gone"])
+            return
+        self._undo_begin()
+        try:
+            dst.duplicate_clip_to_arrangement(slots[scene].clip, max(0.0, pos))
+        finally:
+            self._undo_end()
+
+    def _arrangement_to_slot(self, ti, start, dti, scene):
+        """an arrangement clip copied into a Session slot (what is there is replaced). Live's API has no duplicate
+        that way, so the clip is made again from its data: MIDI, an empty clip with every note (with its extras) and
+        the same loop, markers, signature, name and colour; audio, a clip of the same file with its warping, warp
+        markers, loop, markers, gain, pitch, name and colour. Clip envelopes and the groove are not in Live's API and
+        stay behind. One undo step."""
+        src, dst = self._tracks[ti][1], self._tracks[dti][1]
+        clip = next((c for c in src.arrangement_clips if abs(c.start_time - start) < 1e-3), None)
+        slots = list(dst.clip_slots)
+        if clip is None or not (0 <= scene < len(slots)):
+            self._send(["CX clip_a2s gone"])
+            return
+        cs = slots[scene]
+        if clip.is_midi_clip != bool(getattr(dst, "has_midi_input", False)):
+            self._send(["CX clip_a2s failed"])   # a MIDI clip goes to a MIDI track, audio to an audio track
+            return
+        self._undo_begin()
+        try:
+            if cs.has_clip:
+                cs.delete_clip()
+            if clip.is_midi_clip:
+                cs.create_clip(max(1.0 / 16, clip.end_marker - min(clip.start_marker, clip.loop_start), clip.loop_end))
+                new = cs.clip
+                notes = list(clip.get_all_notes_extended()) if hasattr(clip, "get_all_notes_extended") else \
+                    list(clip.get_notes_extended(0, 128, -100000.0, 200000.0))
+                if notes:
+                    new.add_new_notes(tuple(self._note_copy(n) for n in notes))
+            else:
+                cs.create_audio_clip(clip.file_path)
+                new = cs.clip
+                for k in ("warping", "warp_mode", "gain", "pitch_coarse", "pitch_fine", "ram_mode"):
+                    try:
+                        setattr(new, k, getattr(clip, k))
+                    except Exception:  # noqa: BLE001 - a property this Live or clip does not have / take
+                        pass
+                if clip.warping:
+                    for m in list(new.warp_markers):
+                        try:
+                            new.remove_warp_marker(m.beat_time)
+                        except Exception:  # noqa: BLE001 - Live keeps its first and last marker
+                            pass
+                    for m in clip.warp_markers:
+                        try:
+                            new.add_warp_marker(Live_WarpMarker(beat_time=m.beat_time, sample_time=m.sample_time))
+                        except Exception:  # noqa: BLE001 - already there
+                            pass
+            new.looping = clip.looping
+            if clip.looping:
+                self._set_region(new, clip.loop_start, clip.loop_end, clip.start_marker, clip.end_marker)
+            else:
+                new.looping = True   # the markers first (looped they are free of each other), then unlooped:
+                self._set_region(new, clip.loop_start, clip.loop_end, clip.start_marker, clip.end_marker)
+                new.looping = False
+            for k in ("name", "color", "signature_numerator", "signature_denominator", "muted"):
+                try:
+                    setattr(new, k, getattr(clip, k))
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            self._undo_end()
+
+    @staticmethod
+    def _note_copy(n):
+        kw = dict(pitch=n.pitch, start_time=n.start_time, duration=n.duration, velocity=n.velocity)
+        for k in ("mute", "probability", "velocity_deviation", "release_velocity"):
+            if hasattr(n, k):
+                kw[k] = getattr(n, k)
+        return Live.Clip.MidiNoteSpecification(**kw)
+
     def _split(self, t, clip, at):
         """Split an arrangement clip at song time `at` (the API has no split): copy it to free space, cut the
         original's tail at `at`, cut the copy's head by the same amount, move the copy to `at`."""
@@ -2317,6 +2409,8 @@ class LiveRemote(object):
     # PRB <track> <clip start> <loop start> <loop end> <start marker> <length> <looping>
     # PRN <id>:<pitch>:<start>:<duration>:<velocity>:<mute>:<chance>:<velocity range>:<release velocity> ...
     #     (clip time, beats; Live's Chance 0..1)                                              PRE
+    # PRG <track> <clip start> <track id>   the open clip is gone (undone, deleted in Live, its track removed): it was
+    #     there since it was opened, or it never came (PR_NEVER seconds); the MPC leaves it
     def _pr_clip(self):
         t, start = self._pr
         if t == None:   # noqa: E711 - the track was deleted
@@ -2357,11 +2451,21 @@ class LiveRemote(object):
             w["watch"].clear()
             self._prw = None
 
+    PR_NEVER = 3.0   # s: a clip opened before it exists (a new clip a tool makes) that has not come by then is gone
+
     def _pr_tick(self, now):
         c = self._pr_clip()
         if c is None:
             self._pr_unwatch()
+            if getattr(self, "_pr_seen", False) or now - getattr(self, "_pr_opened", now) > self.PR_NEVER:
+                t = self._pr[0]
+                ti = self._index_of(t) if not t == None else -1   # noqa: E711 - a deleted track
+                line = ["PRG %d %.4f %d" % (ti, self._pr[1], self._id_of(t) if ti >= 0 else -1)]
+                if line != self._pr_sent or now - self._pr_sent_at > STRUCTURE_RESEND:
+                    self._pr_sent, self._pr_sent_at = line, now
+                    self._send(line)
             return
+        self._pr_seen = True
         w = self._pr_watch(c)
         if w["dirty"] or not w["heard"] or w["body"] is None:
             w["dirty"] = False   # before reading: a change during the read is read next time
@@ -2434,6 +2538,7 @@ class LiveRemote(object):
             if not 0 <= i < len(self._tracks):
                 return
             self._pr, self._pr_sent, self._pr_checked = (self._tracks[i][1], float(w[2])), None, 0.0
+            self._pr_seen, self._pr_opened = False, time.time()
             return
         if op == "pr_close":
             self._pr = None

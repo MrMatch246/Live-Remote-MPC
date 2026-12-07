@@ -84,6 +84,25 @@ static void cl_follow(void) {
     sg_open_track_at(-1);
     ui_replace(&vw_song);
 }
+/* the open clip went in Live (an Undo, a deletion at the Mac, its track removed): nothing acts on it any more. A
+ * tool's session on it is cancelled (the script answers that its clip went), the piano roll closes without sending
+ * its pending edits, and the view goes one level up to the track (Track level) with a word why. A new clip a tool
+ * makes is not gone before it is made. A Session clip's view goes back to the Session. */
+static const struct viewdef vw_session;
+static void cl_clip_gone(void) {
+    if (ct_new.on && !xs.wrote) return;
+    int session = pr.open && pr.clip_start < 0;   /* a Session clip: back to the Session, else to the track's level */
+    if (xs.open && !xs.ending) xs_end(0);
+    if (pr.open) { live_cmd("pr_close"); pr.open = 0; pr.loaded = 0; pr_dirty_t = 0; pr_nexp = 0; }
+    ct_new.on = 0;
+    if (cl_tab == CL_TOOL) cl_tab_notes();
+    model_dirty = 1;
+    if (!ui_view_shown(&vw_clip)) return;
+    toast("The clip is gone (undone or deleted in Live)");
+    if (session) { ui_replace(&vw_session); return; }
+    sg_open_track_at(-1);
+    ui_replace(&vw_song);
+}
 static void cl_tick(double t) {
     (void)t;
     if (ui_view_shown(&vw_clip)) cl_follow();
