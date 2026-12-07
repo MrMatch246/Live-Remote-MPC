@@ -72,6 +72,7 @@ EXT = {"vst3": ".vstpreset", "au": ".aupreset"}
 VERIFY = {"chunk": {"vst3": ("chunk", "vst2bank"), "au": ("juce", "vstdata")},   # VST2 states (.fxp, .fxb, NKS)
           "arturia": {"vst3": ("arturia",)}}                                     # Arturia's own files
 VERIFY_WHAT = {"chunk": "VST2 and NKS presets", "arturia": "presets"}
+VENDOR_WIDE = ("arturia",)   # one vendor's format: checked on any of its plug-ins, it holds for one that shows nothing
 ADAPTERS = ("xj", "vital", "h2p", "juxml")   # the per-synth adapters (the helper's lrh_pxj.c, lrh_padapt.c)
 FMT_BIT = {"vst3": 1, "au": 2}
 
@@ -687,6 +688,12 @@ class PluginPresets(object):
         except Exception:  # noqa: BLE001
             shown = []
         if not shown:   # nothing Live shows could tell a loaded state from an ignored one
+            seen = [v[6:] for k, v in self._checks.items() if k.endswith("/" + e.kind) and v.startswith("route:")]
+            if e.kind in VENDOR_WIDE and seen:   # the same vendor's files load into its other plug-ins: this one too
+                self._checks[self._kind_key(p, fmt, e.kind)] = "route:" + seen[0]
+                self._write_json(self._checks_file, self._checks)
+                pick["route"] = seen[0]
+                return self._start(pick)
             self._out.append("BRT\t%s: Live shows none of its parameters, its presets cannot be checked (configure a few"
                              " in Live)" % _clean(p.name(fmt)))
             return
