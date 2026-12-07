@@ -643,6 +643,51 @@ class Automation(object):
                 k += 1
         return None
 
+    def plugin_format(self, song, track, dev):
+        """a plug-in device's format as the saved Set has it ("vst2", "vst3", "au"), None when the Set was not read or
+        the device is not in it. The device is found by its place (through rack chains), matched by class and order
+        as _match matches devices."""
+        if track is None or dev is None or self._saved is None:
+            return None
+
+        class _Tab(object):
+            pass
+        tab = _Tab()
+        tab.track = track
+        saved = self._saved_track(tab, song)
+        if saved is None:
+            return None
+
+        def find(container, target):
+            for i, d in enumerate(list(container.devices)):
+                if d == target:
+                    return [i]
+                if getattr(d, "can_have_chains", False):
+                    for ci, ch in enumerate(list(d.chains)):
+                        sub = find(ch, target)
+                        if sub is not None:
+                            return [i, ci] + sub
+            return None
+        try:
+            path = find(track, dev)
+            lom, sav = list(track.devices), saved.devices
+            while path:
+                d = lom[path[0]]
+                nth = sum(1 for x in lom[:path[0]] if x.class_name == d.class_name)
+                cands = [x for x in sav if x.cls == d.class_name]
+                if nth >= len(cands):
+                    return None
+                sd = cands[nth]
+                if len(path) == 1:
+                    return sd.plugin or None
+                ci = path[1]
+                if ci >= len(sd.chains):
+                    return None
+                lom, sav, path = list(d.chains[ci].devices), sd.chains[ci].devices, path[2:]
+        except Exception:  # noqa: BLE001 - the track or device changed meanwhile
+            return None
+        return None
+
     # ---- a saved curve for the MPC ----
     def curve(self, ti, pid, tracks, song):
         """the lines of one saved curve (ae): normalized to the parameter's range; checked against Live's value now"""

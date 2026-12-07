@@ -2,7 +2,8 @@
  *   LR_PORT_BRIDGE (47802, any address)  the MPC's hello (broadcast until it knows us) and its commands ('C' + text,
  *                                        relayed to the LiveRemote script on localhost 47807)
  *   LR_PORT_RELAY (47805, localhost)     the script's state for the MPC: u16 MPC port (little endian) + payload
- *   LRH_WAVE_PORT (47830, localhost)     the script's requests: waveforms (lrh_waves.c), Max panels (lrh_maxpanel.c)
+ *   LRH_WAVE_PORT (47830, localhost)     the script's requests: waveforms (lrh_waves.c), Max panels (lrh_maxpanel.c),
+ *                                        plug-in presets (lrh_presets.c)
  * Each hello is answered with an empty LR_MIDI packet to the MPC's LR_PORT_MIDI (the MPC learns where we are). The MPC's
  * LR_WAVE_WANT asks for a waveform's peaks again (one it shows and does not have whole). */
 #include "lrh.h"
@@ -100,14 +101,14 @@ static void *wave_loop(void *arg) {   /* the script's requests without a file ha
     char buf[4200];
     while (!lrh_quit) {
         long r = plat_udp_recv(s, buf, sizeof buf - 1, NULL, NULL);
-        if (r > 0) { buf[r] = 0; if (!lrh_as_request(buf, -1) && !lrh_mxp_request(buf)) lrh_waves_request(buf, -1); }
+        if (r > 0) { buf[r] = 0; if (!lrh_as_request(buf, -1) && !lrh_mxp_request(buf) && !lrh_pp_request(buf)) lrh_waves_request(buf, -1); }
         if (lrh_waves_resend) { lrh_waves_resend = 0; lrh_waves_resend_all(); }
     }
     return NULL;
 }
 static void fd_request(const char *text, int fd) {   /* the file channel: the script hands over a file Live opened */
     if (lrh_as_request(text, fd)) return;   /* it keeps the file */
-    if (lrh_mxp_request(text)) { if (fd >= 0) plat_fd_close(fd); return; }
+    if (lrh_mxp_request(text) || lrh_pp_request(text)) { if (fd >= 0) plat_fd_close(fd); return; }
     lrh_waves_request(text, fd);
 }
 

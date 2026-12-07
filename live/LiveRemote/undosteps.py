@@ -343,6 +343,7 @@ class Entry(object):
         self.blind = False
         self.walk = None
         self.keys = set(change)   # what its steps change (a walked entry: what its readers read)
+        self.after_undo = None    # (undo) -> None: called once Live's step of it was undone (True) / redone (False)
 
     @property
     def parts(self):   # (tests, older callers) what it changed
@@ -471,11 +472,13 @@ class Journal(object):
         return kind == "undo"
 
     # ---- what the MPC does ----
-    def action(self, name, run, extra=None, prefer=None, steps=None):
+    def action(self, name, run, extra=None, prefer=None, steps=None, quiet=False, after_undo=None):
         """a discrete action as one entry. extra: its readers (what it can change; None: the whole Set). steps: Live
         makes it in several steps (run(mark) calls mark() between them, e.g. after creating a track and before loading
         into it): one entry, each of its Live steps undone by one Undo. name: text, a callable (asked after the
-        action) or None (the change observed)."""
+        action) or None (the change observed). quiet: Live makes a step even when nothing the readers see changes
+        (a plug-in's state loaded: its parameters may look the same): then a blind entry of that name. after_undo:
+        called when its step is undone / redone (what the script keeps about it follows)."""
         self.close()
         self._flush_late()
         before = self.read(extra)
@@ -488,13 +491,20 @@ class Journal(object):
             if self.settle:
                 self._late = (name, before, extra, prefer, bool(steps), self.read(extra), self._clock())
             else:
-                self._finish(name, before, self.read(extra), extra, prefer, bool(steps))
+                after = self.read(extra)
+                e = self._finish(name, before, after, extra, prefer, bool(steps))
+                if e is None and quiet and before is not None and after is not None:
+                    e = Entry(name() if callable(name) else name, {})
+                    e.blind = True
+                    self._append(e)
+                if e is not None:
+                    e.after_undo = after_undo
             self.settle = False
 
     def _finish(self, name, before, after, readers, prefer, multi=False):
         if before is None or after is None:
-            return
-        self._push(name, diff(before, after), readers, prefer, multi)
+            return None
+        return self._push(name, diff(before, after), readers, prefer, multi)
 
     def gesture(self, key, run, extra=None, name=None, prefer=None):
         """one change of a continuous gesture: joins the open one with the same key (or any, while a control is
@@ -681,6 +691,11 @@ class Journal(object):
             if e not in other:
                 other.append(e)
             return ["UN %s %s" % (op, e.name)]
+        if e.after_undo is not None:
+            try:
+                e.after_undo(undo)
+            except Exception as ex:  # noqa: BLE001
+                self._log("undo hook: %r" % (ex,))
         stack.remove(e)
         if e not in other:
             other.append(e)

@@ -6,6 +6,8 @@
  *   lrh_meters.c   the track meters the MPC shows, from the same client file, every frame
  *   lrh_waves.c    waveform peaks of audio files for the MPC's clip views and Simpler
  *   lrh_maxpanel.c Max for Live panels packaged for the MPC
+ *   lrh_presets.c  the plug-in preset index and the preset files Live loads into a plug-in (lrh_pformat.c: the
+ *                  standard containers, lrh_pxj.c and lrh_padapt.c: per-synth adapters, lrh_zstd.c: Zstandard frames)
  * The protocol is described at the top of lrh_main.c and in common/lr_proto.h. */
 #ifndef LRH_H
 #define LRH_H
@@ -73,4 +75,51 @@ int lrh_mxp_request(const char *line);              /* 1 when it was a Max panel
 int lrh_as_request(const char *line, int fd);       /* 1 when it was "asread" (fd: the Set opened by Live, -1: none) */
 int lrh_autoset_read(const char *als, int fd, const char *out);   /* 0: <out> written */
 int lrh_as_path_allowed(int fd);                    /* macOS: only a file handed over, never a path */
+
+/* plug-in presets (lrh_presets.c): the index under <state dir>/presets, conversions the script asks for */
+void lrh_pp_init(void);                             /* the scanner thread */
+int lrh_pp_request(const char *line);               /* 1 when it was "ppconv" / "ppscan" */
+void lrh_pp_status(long *plugins, long *presets, long *converted, long *failed);
+void lrh_pp_scan(void);                             /* the tests: one scan on this thread */
+extern int lrh_pp_sync;                             /* the tests: conversions on the requesting thread */
+extern const char *lrh_pp_sysroot;                  /* the tests: a folder standing in for the system's root */
+/* the formats (lrh_pformat.c) */
+struct pp_buf { uint8_t *b; size_t n, cap; };
+int pp_put(struct pp_buf *o, const void *p, size_t n);
+void pp_free(struct pp_buf *o);
+const void *pp_memmem(const void *h, size_t hn, const void *n, size_t nn);
+void pp_md5(const void *p, size_t n, uint8_t out[16]);
+const char *pp_json_raw(const char *j, size_t n, const char *key, size_t *len);
+int pp_json_str(const char *j, size_t n, const char *key, char *out, size_t no);
+int pp_json_strs(const char *j, size_t n, const char *key, char *out, size_t no);
+int pp_vstpreset(struct pp_buf *o, const char *cid, const void *comp, size_t nc, const void *cont, size_t nt, const char *info);
+int pp_vstpreset_read(const uint8_t *b, size_t n, char cid[33], const uint8_t **comp, size_t *nc, const uint8_t **cont, size_t *nt);
+void pp_info_xml(struct pp_buf *o, const char *plugin, const char *vendor);
+int pp_aupreset(struct pp_buf *o, const char *codes, const char *name, const char *const *keys, const struct pp_buf *vals, int n);
+int pp_aupreset_codes(const char *xml, char codes[13]);
+struct pp_vst2 { char magic[5], kind, name[29]; uint32_t version, nparams; const uint8_t *chunk, *params; size_t nchunk; };
+int pp_vst2_read(const uint8_t *b, size_t n, struct pp_vst2 *v);   /* kind: c / C a program's / bank's chunk, p / P values */
+float pp_vst2_param(const struct pp_vst2 *v, uint32_t i);
+int pp_vst2_bank_state(const uint8_t *chunk, size_t n, const char *magic, uint32_t version, struct pp_buf *o);
+struct pp_nks { char magic[5], uid[33], name[128], author[96], vendor[96], plugin[96], bank[160], tags[256], desc[256];
+                const uint8_t *chunk; size_t nchunk; };
+int pp_nks_read(const uint8_t *b, size_t n, struct pp_nks *k);
+/* the XferJson adapter (lrh_pxj.c) */
+int pp_xj_meta(const uint8_t *b, size_t n, char *name, size_t nn, char *author, size_t na, char *tags, size_t nt, char *desc, size_t nd);
+int pp_xj_states(const uint8_t *b, size_t n, const char *product_version, const char *path,
+                 struct pp_buf *proc, struct pp_buf *ctl, char *expect, size_t nexp);
+int pp_xj_check(const uint8_t *b, size_t n, const char *component);
+/* the adapters of lrh_padapt.c */
+int pp_vital_meta(const char *head, size_t n, char *author, size_t na, char *tags, size_t nt, char *desc, size_t nd);
+int pp_vital_vst3(const uint8_t *json, size_t n, const char *fxid, const char *version, struct pp_buf *o);
+void pp_vital_expect(const char *json, size_t n, char *expect, size_t nexp);
+int pp_vital_check(const uint8_t *b, size_t n);
+int pp_h2p_meta(const char *t, size_t n, char *author, size_t na, char *tags, size_t nt, char *desc, size_t nd);
+int pp_h2p_state(const char *file_name, const uint8_t *t, size_t n, struct pp_buf *o);
+int pp_h2p_check(const uint8_t *b, size_t n);
+int pp_alab_meta(const char *t, size_t n, char *name, size_t nn, char *bank, size_t nb, char *author, size_t na, char *tags, size_t nt, char *desc, size_t nd);
+int pp_alab_check(const uint8_t *b, size_t n);
+/* Zstandard frames (lrh_zstd.c) */
+int lrh_zstd_decode(const uint8_t *b, size_t n, uint8_t **out, size_t *nout);   /* 0 = *out (malloc) holds the content */
+int lrh_zstd_store(const uint8_t *b, size_t n, uint8_t **out, size_t *nout);    /* a frame of raw blocks */
 #endif

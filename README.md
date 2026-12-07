@@ -45,6 +45,8 @@ The pictures come from the test host (the MPC program built for the Mac) with ma
   settings, rename and colour; the pads launch a 4 x 4 window; Live shows the MPC's window as a box.
 - **Devices**: Live's parameter banks on a device page, the Q-Links on a frame of four parameters, device graphics
   (filter and EQ curves, LFOs, envelopes), Max for Live devices with their own panel, preset swap and stepping.
+- **Plug-in presets**: a plug-in's own preset library on its device page (VST3 and AU presets, .fxp / .fxb, NKS, a
+  few synths' own formats), loaded into the device as you scroll, its preset's name shown.
 - **Mixer and Track I/O**: faders, pans, sends, mute, solo, arm, new return tracks; inputs, outputs and monitoring.
 - **Browser**: Live's browser with folders, Collections, Recents, search with an on-screen keyboard, preview, load
   to a new track, and Swap.

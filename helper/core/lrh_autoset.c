@@ -10,7 +10,8 @@
  *   LRAS 2   (the script refuses LRAS 1, which has no plug-in ranges)
  *   T <kind t|r|m>\t<name>                          a track (Live's order: tracks, returns, the main track)
  *   M <key>\t<hash>\t<f|s>\t<events>                its mixer's automated parameter; key vol | pan | tempo | send:<k>
- *   D <device id>\t<chain id | -1>\t<class>          a device on the track (-1) or in a rack's chain; ids count per track
+ *   D <device id>\t<chain id | -1>\t<class>[\t<format>]   a device on the track (-1) or in a rack's chain; ids count per
+ *                                                   track; format: a plug-in's (vst2, vst3, au)
  *   C <chain id>\t<device id>                        a rack's chain
  *   P <device id>\t<key>\t<hash>\t<f|s>\t<events>    a device's automated parameter; key pos:<k> (its place in the
  *                                                   device's own order) or name:<n>:<name>\x1f<short name>[\x1f<lo>,<hi>]
@@ -36,7 +37,8 @@
 struct as_ev { double t, v, c[4]; int curve; };
 struct as_env { char id[24]; int step, n, cap; struct as_ev *e; };
 struct as_tgt { char id[24]; char kind; int owner; char key[640]; };   /* kind: M mixer, P device, X chain */
-struct as_item { char kind; int id, parent; char cls[AS_TAG]; };       /* D / C in document order */
+struct as_item { char kind; int id, parent; char cls[AS_TAG]; char fmt[8]; };   /* D / C in document order; fmt: a
+                                                                                * plug-in device's format */
 struct as_out { char *b; size_t n, cap; };
 
 static void out_put(struct as_out *o, const char *s, size_t n) {
@@ -136,7 +138,7 @@ static void as_track_end(struct as_out *o, struct as_track *t) {
     /* devices and chains in document order, then each automated target (in document order, as the script's dict) */
     for (int i = 0; i < t->nitem; i++) {
         const struct as_item *it = &t->item[i];
-        if (it->kind == 'D') snprintf(b, sizeof b, "D %d\t%d\t%s\n", it->id, it->parent, it->cls);
+        if (it->kind == 'D') snprintf(b, sizeof b, "D %d\t%d\t%s%s%s\n", it->id, it->parent, it->cls, it->fmt[0] ? "\t" : "", it->fmt);
         else snprintf(b, sizeof b, "C %d\t%d\n", it->id, it->parent);
         out_str(o, b);
     }
@@ -171,7 +173,7 @@ static int as_scan(const char *x, size_t len, struct as_out *o) {
     char stack[AS_MAXD][AS_TAG]; int d = 0;
     struct as_track t; memset(&t, 0, sizeof t);
     int in_track = 0, track_depth = 0, send_k = -1;
-    struct as_dev { int id, depth, nparams, ncounts; struct { uLong h; int n; } counts[2048]; } *devs = calloc(32, sizeof *devs);
+    struct as_dev { int id, depth, nparams, ncounts, item; struct { uLong h; int n; } counts[2048]; } *devs = calloc(32, sizeof *devs);
     int ndev = 0, devid = 0;
     if (!devs) return -1;
     struct { int id, depth; } chains[32]; int nchain = 0, chainid = 0;
@@ -249,13 +251,17 @@ static int as_scan(const char *x, size_t len, struct as_out *o) {
                 struct as_item *ni = grow(t.item, &t.capitem, t.nitem + 1, sizeof *t.item); if (!ni) { free(devs); return -1; }
                 t.item = ni; struct as_item *it = &t.item[t.nitem++];
                 it->kind = 'D'; it->id = devid; it->parent = in_chain ? chains[nchain - 1].id : -1;
-                snprintf(it->cls, sizeof it->cls, "%s", tag);
-                if (ndev < 32) { devs[ndev].id = devid; devs[ndev].depth = d; devs[ndev].nparams = 0; devs[ndev].ncounts = 0; ndev++; }
+                snprintf(it->cls, sizeof it->cls, "%s", tag); it->fmt[0] = 0;
+                if (ndev < 32) { devs[ndev].id = devid; devs[ndev].depth = d; devs[ndev].nparams = 0; devs[ndev].ncounts = 0; devs[ndev].item = t.nitem - 1; ndev++; }
                 devid++;
+            } else if (!strcmp(parent, "PluginDesc") && ndev && devs[ndev - 1].depth == d - 2 &&
+                       (!strcmp(tag, "VstPluginInfo") || !strcmp(tag, "Vst3PluginInfo") || !strcmp(tag, "AuPluginInfo"))) {
+                /* a plug-in device's format (autoset.py PLUGIN_INFO) */
+                snprintf(t.item[devs[ndev - 1].item].fmt, sizeof t.item[0].fmt, "%s", !strcmp(tag, "Vst3PluginInfo") ? "vst3" : !strcmp(tag, "VstPluginInfo") ? "vst2" : "au");
             } else if ((!strcmp(parent, "Branches") || !strcmp(parent, "ReturnBranches")) && ndev && devs[ndev - 1].depth == d - 2) {
                 struct as_item *ni = grow(t.item, &t.capitem, t.nitem + 1, sizeof *t.item); if (!ni) { free(devs); return -1; }
                 t.item = ni; struct as_item *it = &t.item[t.nitem++];
-                it->kind = 'C'; it->id = chainid; it->parent = devs[ndev - 1].id; it->cls[0] = 0;
+                it->kind = 'C'; it->id = chainid; it->parent = devs[ndev - 1].id; it->cls[0] = 0; it->fmt[0] = 0;
                 if (nchain < 32) { chains[nchain].id = chainid; chains[nchain].depth = d; nchain++; }
                 chainid++;
             } else if (!strcmp(tag, "PluginFloatParameter") || !strcmp(tag, "PluginEnumParameter") ||

@@ -14,7 +14,11 @@
  * Done), the results stay tappable. Hardware typing: the wheel walks the keys (Shift: up / down a row), the press
  * types, - deletes a character (on an empty query: closes), + is Done.
  * Swap: the selected device (for a Drum Rack: the selected pad's Simpler) is Live's hotswap target; the browser opens
- * on its presets (a Simpler: its sample's folder), loading replaces it. */
+ * on its presets (a Simpler: its sample's folder), loading replaces it.
+ * Presets (the device page's Presets, Swap on a plug-in): the Browser on a plug-in's own preset library (the script's
+ * presets.py: BRP and the roots pp.<n>, the plug-in's folders, Authors, Tags). A preset loads into the device when the
+ * cursor rests on it (Auto Load) and at once on a press; the script loads one at a time, the newest pick wins. The
+ * chip names the plug-in and the preset it has, the list marks that preset. */
 
 #define BR_ROW 29          /* Push's list row (20 px with spacing) x 4/3 */
 #define BR_HEAD 34         /* column titles; the search field in the sidebar */
@@ -29,6 +33,7 @@
 #define BR_DIMTXT 0x7A7C7A
 #define BR_LINE 0x333333
 #define BR_FIELD 0x2A2C2A
+#define BR_PP_REST 0.35    /* seconds the cursor rests on a preset before it loads (Auto Load) */
 
 struct br_ent { int index, flags; char kind, name[96], target[96], where[72]; };
 struct br_list {
@@ -54,9 +59,11 @@ static struct {
     double on_at;
     char pv_sent[96]; int pv_dirty; double pv_at;
     int qacc;
+    int pp, autoload;                       /* a plug-in's presets (pp_open sent); Auto Load: a resting cursor loads */
+    char pp_state[8], pp_plugin[64], pp_preset[96], pp_sent[200];
     /* touch: one finger */
     int t_on, t_col, t_key, t_field, t_moved, t_y0, t_top0; double t_last; int t_last_level, t_last_index;
-} br = {.preview = 1, .t_last_level = -1};
+} br = {.preview = 1, .autoload = 1, .t_last_level = -1};
 
 /* what the last draw showed: columns (for touch) and the windows the tick makes sure are there */
 static struct { int level, x, w, wide; } br_cols[5];
@@ -128,15 +135,30 @@ static int br_goto(const char *path, int index) {   /* show the listing `path` w
     for (int j = 1; j < n; j++) br.sel[j] = atoi(f[j]) < 0 ? 0 : atoi(f[j]);
     br.depth = n; br.sel[n] = index < 0 ? 0 : index;
     for (int j = 0; j < BR_LEVELS; j++) br.follow[j] = 1;
-    br.from_search = 0; br.pv_dirty = 1; br.pv_at = now_s();
+    br.from_search = 0; br.pv_dirty = !br.pp; br.pv_at = now_s();   /* (a plug-in's presets: shown, not loaded) */
     model_dirty = 1;
     return 1;
 }
 static int ui_view_shown(const struct viewdef *v);   /* ui.c */
+static void ui_back(void);
+static void br_forget(int pp) {   /* the listings of one kind (a plug-in's presets, or Live's) and the search results */
+    for (int i = 0; i < BR_NLIST; i++)
+        if (br_lists[i].path[0] && (br_lists[i].path[0] == '?' || (strncmp(br_lists[i].path, "pp.", 3) == 0) == pp)) br_lists[i].path[0] = 0;
+}
+static void br_pp_end(int close_view) {   /* leave a plug-in's presets: Live's browser again (or the Browser closes) */
+    if (!br.pp) return;
+    br.pp = 0; br.nroot = 0; br.pp_sent[0] = 0;
+    br_forget(1);
+    memset(br.sel, 0, sizeof br.sel); memset(br.top, 0, sizeof br.top); br.depth = 0; br.query[0] = 0; br.qshown = 0;
+    live_cmd("pp_close");
+    if (close_view && ui_focused_is(&vw_browser)) ui_back();
+    model_dirty = 1;
+}
 static void br_line(char *l) {
     char *f[48]; int n = pg_split(l, f, 48, '\t');
     if (ui_view_shown(&vw_browser)) model_dirty = 1;   /* hidden: what it keeps is drawn when it opens */
     if (!strcmp(f[0], "BRR")) {
+        if (n > 1 && (strncmp(f[1], "pp.", 3) == 0) != (br.pp != 0)) return;   /* the other list's roots, still on their way */
         char cur[32] = ""; if (br.sel[0] > 0 && br.sel[0] <= br.nroot) snprintf(cur, sizeof cur, "%s", br.root[br.sel[0] - 1].key);
         br.nroot = 0;
         for (int i = 1; i < n && br.nroot < 40; i++) {
@@ -181,6 +203,16 @@ static void br_line(char *l) {
     } else if (!strcmp(f[0], "BRG") && n >= 3) {
         if (!br_goto(f[1], atoi(f[2]))) { pg_copy(br.go_path, sizeof br.go_path, f[1]); br.go_index = atoi(f[2]); br.go_pending = 1; }
     } else if (!strcmp(f[0], "BRT") && n >= 2) toast(f[1]);
+    else if (!strcmp(f[0], "BRP") && n >= 3) {   /* BRP <state> <plugin> <preset> <message> */
+        if (!br.pp) return;
+        pg_copy(br.pp_state, sizeof br.pp_state, f[1]); pg_copy(br.pp_plugin, sizeof br.pp_plugin, f[2]);
+        pg_copy(br.pp_preset, sizeof br.pp_preset, n > 3 ? f[3] : "");
+        if (strcmp(f[1], "ok") && strcmp(f[1], "busy")) {   /* nothing to browse: why, and the Browser goes */
+            toast(n > 4 && f[4][0] ? f[4] : "No presets");
+            br_pp_end(1);
+        }
+        model_dirty = 1;
+    }
 }
 
 /* ---- navigation ---- */
@@ -217,6 +249,12 @@ static void br_load(void) {
     struct br_ent *e = br_cur();
     if (!e || !(e->flags & 2)) return;
     char p[128]; br_ent_path(br.depth, e, p, sizeof p);
+    if (br.pp) {   /* a plug-in preset: into the device (the script loads one at a time) */
+        live_cmd("pp_load %s %s", p, e->name);
+        snprintf(br.pp_sent, sizeof br.pp_sent, "%s %s", p, e->name);
+        br.pv_dirty = 0;
+        return;
+    }
     live_cmd("br_load %s %s", p, e->name);
 }
 static void br_load_new(void) {   /* into a new track of the right kind, after the MPC's track (it becomes the MPC's) */
@@ -383,6 +421,8 @@ static void br_draw_column(int k, int x, int y, int w, int rows, int wide, int f
         if (sel && here && !(e->flags & 1) && !wide && nw > avail) bw = nw + 44;   /* the full name over the empty space */
         if (sel) rbox(x + 4, ry + 1, bw, BR_ROW - 2, 4, here && focused ? BR_SEL : BR_PATH);
         if (e->flags & 1) br_glyph_arrow(x + 12, ry + BR_ROW / 2, tc);
+        else if (br.pp && e->kind == 'p' && br.pp_preset[0] && !strcmp(e->name, br.pp_preset))
+            circle(x + 14, ry + BR_ROW / 2, 4, BR_GOLD, 0);   /* the preset the device has */
         text_fit(&font_light19, x + 24, ry + 3, e->name, tc, bw == w - 8 ? avail : bw - 28);
         if (wide && e->where[0]) br_where(x + w - 16, ry + 3, e->where, sel ? 0xB0B2B0 : 0x6A6C6A);
     }
@@ -438,12 +478,15 @@ static const char *br_title(int k, char *b, size_t n) {   /* a column's title: t
     return b;
 }
 static void br_draw_swap_chip(int xr, int y) {
-    if (!br.swap) return;
-    char b[96]; snprintf(b, sizeof b, "%s", br.swap_name);
-    int tw = text_width(&font_light19, b), lw = text_width(&font_book19, "Swap"), w = lw + tw + 36;
-    if (w > 420) { w = 420; tw = w - lw - 36; }
+    if (!br.swap && !br.pp) return;
+    char b[200];
+    const char *label = br.pp ? "Presets" : "Swap";
+    if (br.pp) snprintf(b, sizeof b, "%s%s%s%s", br.pp_plugin, br.pp_preset[0] ? ": " : "", br.pp_preset, !strcmp(br.pp_state, "busy") ? "  ..." : "");
+    else snprintf(b, sizeof b, "%s", br.swap_name);
+    int tw = text_width(&font_light19, b), lw = text_width(&font_book19, label), w = lw + tw + 36;
+    if (w > 560) { w = 560; tw = w - lw - 36; }
     rframe(xr - w, y + 4, w, BR_HEAD - 8, 5, 1, BR_GOLD);
-    text(&font_book19, xr - w + 12, y + 4 + (BR_HEAD - 8 - font_book19.height) / 2, "Swap", BR_GOLD);
+    text(&font_book19, xr - w + 12, y + 4 + (BR_HEAD - 8 - font_book19.height) / 2, label, BR_GOLD);
     text_fit(&font_light19, xr - w + 24 + lw, y + 4 + (BR_HEAD - 8 - font_light19.height) / 2, b, 0xFFFFFF, tw);
 }
 static void br_draw_keyboard(int x, int y, int w, int h, int focused) {
@@ -504,7 +547,7 @@ static void brw_draw(int x, int y, int w, int h, int focused) {
     if (br.sel[0] == 0) {   /* search: one wide column of results */
         if (!br.qshown) return;
         br_cols[br_ncols++] = (typeof(br_cols[0])){1, cx, cw, 1};
-        if (!br.swap) text_fit(&font_light19, cx + 24, y + (BR_HEAD - font_light19.height) / 2, br_title(1, t, sizeof t), BR_DIMTXT, cw - 40);
+        if (!br.swap && !br.pp) text_fit(&font_light19, cx + 24, y + (BR_HEAD - font_light19.height) / 2, br_title(1, t, sizeof t), BR_DIMTXT, cw - 40);
         br_draw_column(1, cx, br_list_y, cw, rows, 1, focused);
         return;
     }
@@ -512,7 +555,7 @@ static void brw_draw(int x, int y, int w, int h, int focused) {
     int last = br.depth + (br.depth == 0 || br_has_children(br.depth, br.sel[br.depth]) ? 1 : 0);
     if (last >= BR_LEVELS) last = BR_LEVELS - 1;
     int first = last - 2 < 1 ? 1 : last - 2, colw = cw / 3;
-    int title_w = br.swap ? colw - 20 : colw - 40;
+    int title_w = br.swap || br.pp ? colw - 20 : colw - 40;
     for (int k = first; k <= last; k++) {
         int x0 = cx + (k - first) * colw;
         if (k > first) fill(x0, y + BR_HEAD, 1, h - BR_HEAD, BR_LINE);
@@ -522,7 +565,7 @@ static void brw_draw(int x, int y, int w, int h, int focused) {
         if (k == first && first > 1) {   /* columns scrolled out on the left: a chevron says so */
             line_aa(x0 + 14, y + BR_HEAD / 2 - 5, x0 + 9, y + BR_HEAD / 2, BR_DIMTXT); line_aa(x0 + 9, y + BR_HEAD / 2, x0 + 14, y + BR_HEAD / 2 + 5, BR_DIMTXT);
         }
-        if (!(br.swap && k == last && k - first == 2)) text_fit(&font_light19, tx, y + (BR_HEAD - font_light19.height) / 2, t, k == br.depth ? BR_TXT : BR_DIMTXT, title_w);
+        if (!((br.swap || br.pp) && k == last && k - first == 2)) text_fit(&font_light19, tx, y + (BR_HEAD - font_light19.height) / 2, t, k == br.depth ? BR_TXT : BR_DIMTXT, title_w);
         br_draw_column(k, x0, br_list_y, k == last ? colw : colw, rows, 0, focused);
     }
 }
@@ -549,6 +592,19 @@ static void brw_tick(double t) {
         br.kbd = 0; ui_full_height(0); model_dirty = 1; }
     if (!br.nroot && t - br.on_at > 1.5) { live_cmd("br_on 1"); br.on_at = t; }
     for (int i = 0; i < br_nvis; i++) br_want(br_vis[i].path, br_vis[i].from, br_vis[i].n);
+    if (br.pp) {   /* a plug-in's presets: the preset the cursor rests on loads (Auto Load) */
+        if (!br.pv_dirty || t - br.pv_at < BR_PP_REST) return;
+        struct br_ent *e = br_cur();
+        if (!e && br.depth >= 1 && t - br.pv_at < 2) return;   /* its row has not arrived yet */
+        br.pv_dirty = 0;
+        if (!br.autoload || !e || e->kind != 'p' || !(e->flags & 2)) return;
+        char p[128], key[200]; br_ent_path(br.depth, e, p, sizeof p);
+        snprintf(key, sizeof key, "%s %s", p, e->name);
+        if (!strcmp(key, br.pp_sent)) return;   /* already asked for */
+        live_cmd("pp_load %s %s", p, e->name);
+        snprintf(br.pp_sent, sizeof br.pp_sent, "%s", key);
+        return;
+    }
     if (br.pv_dirty && t - br.pv_at > 0.15) {   /* preview what the selection rests on */
         struct br_ent *e = br_cur();
         if (!e && br.depth >= 1 && t - br.pv_at < 2) return;   /* its row has not arrived yet */
@@ -637,12 +693,20 @@ static int brw_touch(int phase, int x, int y) {
     }
     return 1;
 }
-enum { BRW_LOAD, BRW_LOADNEW, BRW_SEARCH, BRW_PREVIEW, BRW_PREV, BRW_NEXT, BRW_DONE };
+enum { BRW_LOAD, BRW_LOADNEW, BRW_SEARCH, BRW_PREVIEW, BRW_PREV, BRW_NEXT, BRW_DONE, BRW_AUTOLOAD, BRW_CLOSE };
 static int brw_actions(struct uiact *a, int max) {
     int n = 0;
 #define BRW_ADD(i, on_, lbl) do { if (n < max) { a[n].id = i; a[n].arg = 0; a[n].on = on_; snprintf(a[n].label, sizeof a[n].label, "%s", lbl); n++; } } while (0)
-    if (br.kbd) { BRW_ADD(BRW_DONE, 0, "Done"); BRW_ADD(BRW_PREVIEW, br.preview, "Preview"); return n; }
+    if (br.kbd) { BRW_ADD(BRW_DONE, 0, "Done"); if (!br.pp) BRW_ADD(BRW_PREVIEW, br.preview, "Preview"); return n; }
     struct br_ent *e = br_cur();
+    if (br.pp) {   /* a plug-in's presets */
+        if (e && (e->flags & 2) && !(e->flags & 1)) BRW_ADD(BRW_LOAD, 0, "Load");
+        BRW_ADD(BRW_SEARCH, 0, "Search");
+        BRW_ADD(BRW_AUTOLOAD, br.autoload, "Auto Load");
+        BRW_ADD(BRW_PREV, 0, "Previous"); BRW_ADD(BRW_NEXT, 0, "Next");
+        BRW_ADD(BRW_CLOSE, 0, "Close");
+        return n;
+    }
     if (e && (e->flags & 2)) BRW_ADD(BRW_LOAD, 0, br.swap ? "Replace" : "Load");
     if (e && (e->flags & 2) && !br.swap) BRW_ADD(BRW_LOADNEW, 0, "Load to New Track");
     BRW_ADD(BRW_SEARCH, 0, "Search");
@@ -665,10 +729,12 @@ static void brw_action(int id, int arg) {
         break;
     case BRW_PREV: live_cmd("br_step -1"); break;
     case BRW_NEXT: live_cmd("br_step 1"); break;
+    case BRW_AUTOLOAD: br.autoload = !br.autoload; if (br.autoload) { br.pv_dirty = 1; br.pv_at = now_s(); } break;
+    case BRW_CLOSE: br_pp_end(1); break;
     }
 }
 static void brw_qlinks(struct uiql *q) {
-    q[0].valid = 1; q[0].col = 0xE6E6E6; q[0].v = br.vol;
+    q[0].valid = !br.pp; q[0].col = 0xE6E6E6; q[0].v = br.vol;   /* (a plug-in's presets have no preview) */
     snprintf(q[0].name, sizeof q[0].name, "Preview Volume");
     snprintf(q[0].value, sizeof q[0].value, "%s", br.vol_text[0] ? br.vol_text : "-");
     if (br.kbd) return;
@@ -691,7 +757,7 @@ static void br_jump(int d) {   /* to the next / previous initial (a sorted list)
     else br_select(k, br.sel[k] > L->let_at[t] ? L->let_at[t] : t > 0 ? L->let_at[t - 1] : 0);
 }
 static void brw_qturn(int q, int d, int fine) {
-    if (q == 0) {
+    if (q == 0 && !br.pp) {
         br.vol += d * (fine ? 0.002 : 0.01); br.vol = br.vol < 0 ? 0 : br.vol > 1 ? 1 : br.vol;
         live_cmd("br_vol %.4f", br.vol); model_dirty = 1;
     } else if (q == 1 && !br.kbd) {   /* a letter every 3 detents */
@@ -709,17 +775,39 @@ static void brw_leave(void) {
     br.shown = 0; br_nvis = 0;
     if (br.kbd) br_kbd(0, 0);
     br.swap = 0; br.pv_sent[0] = 0;
-    live_cmd("br_on 0");   /* the script stops the preview and ends Swap */
+    if (br.pp) { br.pp = 0; br.nroot = 0; br.pp_sent[0] = 0; br_forget(1); memset(br.sel, 0, sizeof br.sel); memset(br.top, 0, sizeof br.top); br.depth = 0; }
+    live_cmd("br_on 0");   /* the script stops the preview, ends Swap and closes a plug-in's presets */
 }
-static const char *brw_title(void) { return br.kbd ? "Search" : br.swap ? "Swap" : "Browser"; }
+static const char *brw_title(void) { return br.kbd ? "Search" : br.pp ? "Presets" : br.swap ? "Swap" : "Browser"; }
 
 /* ---- keys (ui.c's table): Browse, Shift + Program Edit (Swap), Shift + - / + from any view ---- */
 static void brw_open(void) {
     if (br.swap) { br.swap = 0; live_cmd("br_swap 0"); model_dirty = 1; }
+    br_pp_end(0);
     ui_go(&vw_browser);
+}
+/* the device page's Presets (and Swap on such a plug-in): the Browser on the plug-in's own presets */
+static void brw_presets(void) {
+    if (!pg_presets_offered()) { ui_flash("No presets"); return; }
+    if (!strcmp(xpre.state, "format") || !strcmp(xpre.state, "off")) { toast(xpre.msg[0] ? xpre.msg : "No presets"); return; }
+    if (br.kbd) br_kbd(0, 0);
+    if (br.swap) { br.swap = 0; live_cmd("br_swap 0"); }
+    if (!br.pp) {
+        br.pp = 1; br.nroot = 0; br_forget(0); br_forget(1);
+        memset(br.sel, 0, sizeof br.sel); memset(br.top, 0, sizeof br.top); br.depth = 0; br.sel[0] = 1;
+        br.query[0] = 0; br.qshown = 0;
+        for (int j = 0; j < BR_LEVELS; j++) br.follow[j] = 1;
+    }
+    snprintf(br.pp_plugin, sizeof br.pp_plugin, "%s", xpre.plugin); snprintf(br.pp_preset, sizeof br.pp_preset, "%s", xpre.preset);
+    snprintf(br.pp_state, sizeof br.pp_state, "ok"); br.pp_sent[0] = 0; br.pv_dirty = 0;
+    ui_go(&vw_browser);
+    live_cmd("pp_open %s", xdev.id);
+    model_dirty = 1;
 }
 static void brw_swap(void) {
     if (!pg_have || !xdev.name[0]) { ui_flash("No device"); return; }
+    if (pg_presets_offered() && (!strcmp(xpre.state, "ok") || !strcmp(xpre.state, "ask"))) { brw_presets(); return; }
+    br_pp_end(0);
     br.swap = 1; snprintf(br.swap_name, sizeof br.swap_name, "%s", xdev.name);
     ui_go(&vw_browser);
     live_cmd("br_swap 1");
@@ -758,8 +846,42 @@ static const char *const brw_help[] = {
     "Previous, Next", "Swap: the previous / next preset in place",
     NULL};
 
+/* the Browser on a plug-in's own presets (the device page's Presets) */
+static const char *const brw_pp_help[] = {
+    "=Presets", "",
+    "#On the screen", "",
+    "Tap", "select a preset: it loads into the device when the selection rests (Auto Load)",
+    "Tap twice", "a folder: open it; a preset: load it now",
+    "Drag a column", "scroll it",
+    "Search", "the field or the button: a keyboard; names, authors, tags and folders are searched",
+    "Folders", "the plug-in's own folders, then Authors and Tags where its presets name them",
+    "Chip", "the plug-in and the preset it has (the gold dot marks it in the list)",
+    "#Wheel and keys", "",
+    "Wheel", "the list (Shift: a page); a preset loads once the wheel rests",
+    "Wheel press", "a folder: open it; a preset: load it now",
+    "+", "into the folder or the results",
+    "-", "out of the folder; from the top: back to the device page",
+    "Shift + -", "the device's previous preset (in every view)",
+    "Shift + +", "the device's next preset (in every view)",
+    "Undo", "a loaded preset is one step: <track>: Preset <name>",
+    "#Q-Links", "",
+    "Q-Link 2", "Jump: the next / previous initial",
+    "#Action row", "",
+    "Load", "load the selected preset now",
+    "Search", "the keyboard",
+    "Auto Load", "a resting selection loads (on), or only a press loads (off)",
+    "Previous, Next", "the previous / next preset of the device",
+    "Close", "back to the device page",
+    "#Formats", "",
+    "VST3, Audio Unit", "their presets; VST2 programs and banks (.fxp, .fxb) and NKS presets where the plug-in takes them",
+    "Checked once", "the first VST2 or NKS preset of a plug-in version: how the plug-in takes them (a moment)",
+    "A few synths", "their own files: XferJson, .vital, .h2p (VST3), Analog Lab",
+    "VST2", "not possible in Live: use the VST3 or AU version of the plug-in",
+    NULL};
+static const char *const *brw_help_now(void) { return br.pp ? brw_pp_help : brw_help; }
+
 static const struct viewdef vw_browser = {
-    .help = brw_help,
+    .help = brw_help, .help_now = brw_help_now,
     .name = "Browser", .key = "Browse", .pane = UI_UPPER,
     .draw = brw_draw, .touch = brw_touch, .wheel = brw_wheel, .press = brw_press,
     .actions = brw_actions, .action = brw_action, .qlinks = brw_qlinks, .qturn = brw_qturn,

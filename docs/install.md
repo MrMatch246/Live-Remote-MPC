@@ -257,6 +257,14 @@ publish it with the image on the GitHub Releases page. `install/build/` is not p
   --wait`, then `xcrun stapler staple`); the release script does not do that.
 - Check an image before publishing: `hdiutil attach` it, then `codesign --verify --deep --strict` on the app inside.
 
+### Plug-in presets and macOS permissions
+
+The helper reads the plug-ins' preset folders for the device pages' Presets lists. Folders on another drive (an
+external library), in Documents, Desktop or Downloads make macOS ask once whether the Live Remote Helper may read
+them; the other folders are listed meanwhile. Declining leaves those presets out (System Settings, Privacy &
+Security, Files and Folders, changes it later). The NKS presets come from the NKS database (Komplete Kontrol's), read
+with the system's sqlite3.
+
 ### Release and development builds
 
 `install/build.sh` builds a **release**: what a user gets, with nothing only development uses. A **development** build

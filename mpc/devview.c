@@ -27,6 +27,15 @@ static uint32_t pg_pal[128];   /* Live's chain / track colours (XPAL) */
 static int pg_npal;
 #define PG_MAXITEMS 64   /* a list parameter's choices (a sidechain's Input Type lists every track) */
 static struct { char id[24], cls[40], name[64]; int active; } xdev;
+/* XR <device id> <state> <plugin> <preset> <message>: the device's own presets (the script's presets.py): state ok,
+ * ask (VST2 or VST3: settled when opened), format (a VST2, or another format the presets need: the message says), off
+ * (its self-test failed), none, - (not a plug-in) */
+static struct { char id[24], state[8], plugin[64], preset[96], msg[160]; } xpre;
+static int pg_presets_offered(void) {   /* the Presets button: a plug-in whose presets the script knows */
+    return xdev.id[0] && !strcmp(xpre.id, xdev.id) && (!strcmp(xpre.state, "ok") || !strcmp(xpre.state, "ask") ||
+                                                       !strcmp(xpre.state, "format") || !strcmp(xpre.state, "off"));
+}
+static const char *pg_preset_name(void) { return xdev.id[0] && !strcmp(xpre.id, xdev.id) ? xpre.preset : ""; }
 static int limg_stale;   /* the page's device changed since Live's last image (devvis.c) */
 static struct { int index, count; char names[24][32]; } xbank;
 static struct xpar { int valid; char name[48]; double min, max, value; char disp[40], unit[16]; int flags, nitems, at, ap;
@@ -189,6 +198,7 @@ static void x_line(char *l) {
     else if (!strcmp(f[0], "XLS")) { part[0].p = xsel; part[0].n = sizeof xsel; }
     else if (!strcmp(f[0], "XV")) { part[0].p = xvis_channel; part[0].n = sizeof xvis_channel; part[1].p = xshrink; part[1].n = sizeof xshrink; }
     else if (!strcmp(f[0], "XE")) { part[0].p = xstate; part[0].n = sizeof xstate; part[1].p = &nxstate; part[1].n = sizeof nxstate; }
+    else if (!strcmp(f[0], "XR")) { part[0].p = &xpre; part[0].n = sizeof xpre; }
     else if ((!strcmp(f[0], "XA") || !strcmp(f[0], "XAN")) && i >= 0 && i < PG_MAXALL) {
         part[0].p = &xall[i]; part[0].n = sizeof xall[i]; part[1].p = &xnall; part[1].n = sizeof xnall;
     }
@@ -248,6 +258,11 @@ static void x_line_do(char *l, char **f, int n) {
             char *eq = strchr(f[i], '='); if (!eq) continue; *eq = 0;
             pg_copy(xstate[nxstate].key, 32, f[i]); xstate[nxstate].value = atoi(eq + 1); nxstate++;
         }
+    } else if (!strcmp(f[0], "XR") && n >= 3) {
+        memset(&xpre, 0, sizeof xpre);
+        pg_copy(xpre.id, sizeof xpre.id, f[1]); pg_copy(xpre.state, sizeof xpre.state, f[2]);
+        pg_copy(xpre.plugin, sizeof xpre.plugin, n > 3 ? f[3] : ""); pg_copy(xpre.preset, sizeof xpre.preset, n > 4 ? f[4] : "");
+        pg_copy(xpre.msg, sizeof xpre.msg, n > 5 ? f[5] : "");
     } else if (!strcmp(f[0], "XM") || !strcmp(f[0], "XMB") || !strcmp(f[0], "XPI")) {
         mp_line(f, n);
     } else if (!strcmp(f[0], "XAN") && n >= 3) {
@@ -446,6 +461,23 @@ static void pg_draw_chain(uint32_t dcol) {
         }
         for (int d = 0; d < xlist[k].nest; d++) fill(pg_lightx(k) - 6 + d * 8, PG_CHIP_Y + 6, 2, PG_CHIP_H - 12, sel ? PG_BG : c);
         text_fit(&font_light19, tx, PG_CHIP_Y + (PG_CHIP_H - font_light19.height) / 2, xlist[k].name, sel ? PG_BG : c, w - (tx - x) - 12);
+    }
+    const char *pn = pg_preset_name();
+    int unsupported = xdev.id[0] && !strcmp(xpre.id, xdev.id) && (!strcmp(xpre.state, "format") || !strcmp(xpre.state, "off"));
+    if (unsupported && xpre.msg[0] && xnlist < PG_COLS - 1) {   /* why its presets cannot be browsed, where the preset goes */
+        int x0 = pg_colx(xnlist) + 16, x1 = dvx0 + dvw - 14, ty = PG_CHIP_Y + (PG_CHIP_H - font_light19.height) / 2;
+        int w = text_width(&font_light19, xpre.msg);
+        if (w > x1 - x0) w = x1 - x0;
+        text_fit(&font_light19, x1 - w, ty, xpre.msg, PG_INACTIVE + 0x1A1A1A, x1 - x0);
+    } else if (pn[0] && xnlist < PG_COLS - 1) {   /* the plug-in's preset (Live cannot show it): in the row's free columns */
+        int x0 = pg_colx(xnlist) + 16, x1 = dvx0 + dvw - 14, ty = PG_CHIP_Y + (PG_CHIP_H - font_light19.height) / 2;
+        int lw = text_width(&font_light19, "Preset"), nw = text_width(&font_light19, pn), room = x1 - x0 - lw - 12;
+        if (room > 40) {
+            if (nw > room) nw = room;
+            int x = x1 - nw;
+            text(&font_light19, x - lw - 12, ty, "Preset", PG_INACTIVE + 0x1A1A1A);
+            text_fit(&font_light19, x, ty, pn, dcol, room);
+        }
     }
 }
 /* the track list (Push's bottom row): 8 tracks around the selected one, a line in each track's colour */

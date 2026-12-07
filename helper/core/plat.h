@@ -69,6 +69,20 @@ void plat_fd_close(int fd);
 typedef void (*plat_fd_fn)(const char *text, int fd);  /* one request line and the file it names (fd -1: none) */
 int plat_fd_channel_start(plat_fd_fn fn);               /* 0 = listening; platforms without it return -1 */
 
+/* ---- folders (the plug-in preset index): one level at a time ---- */
+typedef struct plat_dir plat_dir;
+plat_dir *plat_dir_open(const char *path);              /* NULL: not a folder or not readable */
+const char *plat_dir_next(plat_dir *d, int *is_dir, int *is_link);   /* the next name ("." and ".." left out), NULL
+                                                                      * at the end; is_link: a symbolic link */
+void plat_dir_close(plat_dir *d);
+int plat_file_info(const char *path, int64_t *size, int64_t *mtime_ns, int *is_dir);   /* 0 = it exists */
+int plat_mkdir(const char *path);                       /* 0 = made or already there */
+const char *plat_home(void);                            /* the user's home folder */
+int plat_asks_permission(const char *path);             /* reading there may make the system ask the user first
+                                                        * (macOS: other volumes, Documents, Desktop, Downloads) */
+int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg);   /* the NKS presets (and folders
+                                                        * of them) the NKS database lists */
+
 /* ---- pictures (Max for Live panels): decode, place in the box, scale; premultiplied RGBA ---- */
 int plat_image_render(const char *path, long off, long len, const char *mode, double box_w, double box_h, double scale,
                       double max_bytes, uint32_t *w, uint32_t *h, float *used_scale, uint8_t **rgba);

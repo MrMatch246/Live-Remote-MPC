@@ -36,6 +36,12 @@
 #   br_step -1|1               previous / next content of the selection (preset of the device, sample of a Simpler
 #                              or of the selected drum pad), from any view
 #   br_vol <0..1>              preview volume (the main track's cue volume)
+#   pp_open / pp_close / pp_load   a plug-in's own presets on the selected device (presets.py): while that list is
+#                              open, its folders are the roots and br_list / br_search / br_step go to it
+#
+# Live lists a plug-in's VST3 and Audio Unit presets as the plug-in item's children (the item is no folder): such an
+# item holds more, and those files count as presets. presets.py's own preset files ("Live Remote Buffer - ...") are
+# left out everywhere.
 #
 # The MPC's track, never Live's selected one: Swap and stepping take the MPC's track's device. Live's
 # load_item has no target, it loads onto Live's selected track: so a load selects the MPC's track in Live for the
@@ -75,7 +81,8 @@ ROOTS = [("sounds", "Sounds"), ("drums", "Drums"), ("instruments", "Instruments"
 ROOT_RANK = {k: i for i, k in enumerate(["sounds", "drums", "instruments", "audio_effects", "midi_effects",
                                           "max_for_live", "plugins", "clips", "samples", "user_library",
                                           "user_folders", "current_project", "packs"])}
-PRESET_EXT = (".adv", ".adg", ".agr", ".alc", ".ams", ".amxd", ".alp")
+PRESET_EXT = (".adv", ".adg", ".agr", ".alc", ".ams", ".amxd", ".alp", ".vstpreset", ".aupreset")
+BUFFER_PREFIX = "Live Remote Buffer - "   # presets.py's own preset files: not listed
 SAMPLE_EXT = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".aac")
 FOLD = {u"ß": "ss", u"æ": "ae", u"Æ": "AE", u"ø": "o", u"Ø": "O", u"ł": "l",
         u"Ł": "L", u"–": "-", u"—": "-", u"’": "'", u"‘": "'", u"“": '"',
@@ -219,8 +226,8 @@ def flags_of(item, kind):
     try:
         if item.is_folder:
             f |= 1
-        elif kind == "d" and len(item.children):   # a device with its presets
-            f |= 1
+        elif kind in ("d", "x") and len(item.children):   # a device with its presets; a plug-in with its VST3 / AU
+            f |= 1                                         # presets (Live lists them as its children)
         if item.is_loadable:
             f |= 2
             if kind in ("s", "c", "p") and not item.is_folder:
@@ -228,6 +235,13 @@ def flags_of(item, kind):
     except Exception:  # noqa: BLE001
         pass
     return f
+
+
+def _is_buffer(item):
+    try:
+        return item.name.startswith(BUFFER_PREFIX)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def crc(names):
@@ -306,6 +320,7 @@ class Index(object):
                 kids = list(item.children)
             except Exception:  # noqa: BLE001
                 kids = []
+            kids = [c for c in kids if not _is_buffer(c)]
             for k, c in enumerate(kids):
                 try:
                     name = display_name(c.name)
@@ -507,6 +522,7 @@ class Browser(object):
         self._step_mem = {}              # slot -> (class, folder path, index) of the last step there
         self._recents = self._read_recents()
         self._listening = None
+        self.pp = None                   # a plug-in's presets (presets.py): its list replaces Live's while open
         self._start_cache()
 
     def _b(self):
@@ -576,7 +592,7 @@ class Browser(object):
             return None
         key = parts[0].split(".")[0]
         try:
-            items = list(item.children)
+            items = [c for c in item.children if not _is_buffer(c)]
         except Exception:  # noqa: BLE001
             items = []
         names, kinds, flags = [], [], []
@@ -660,7 +676,12 @@ class Browser(object):
             out.append((ix.kinds[i], ix.flags[i], ix.names[i], ix.path(i), ix.where(i)))
         return out
 
+    def _pp_on(self):
+        return self.pp is not None and self.pp.on is not None
+
     def listing(self, path, off, count):
+        if self._pp_on() and (path.startswith("pp.") or path.startswith("?")):
+            return self.pp.listing(path, off, count)
         off, count = max(0, off), max(0, min(count, 128))
         if path == "recents" or path.startswith("?"):
             v = self._virtual(path)
@@ -1032,6 +1053,22 @@ class Browser(object):
         if self.on:
             self._out.append("BRG\t%s\t%d" % (folder, j))
 
+    # ---- a plug-in's presets (presets.py) ----
+    def step_is_pp(self):
+        """Shift + - / + goes to the plug-in's own presets (the selected device is a plug-in presets.py knows)"""
+        try:
+            return self.pp is not None and self.pp.handles_step(self._selected_device())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def pp_open(self):
+        if self.pp is None:
+            return
+        self.swap_off()
+        lines = self.pp.open(self._selected_device())
+        self._out.extend(lines)
+        self._roots_sent = None
+
     # ---- commands ----
     def _toast(self, text):
         self._out.append("BRT\t%s" % ascii_name(text))
@@ -1127,6 +1164,9 @@ class Browser(object):
             b.stop_preview()
 
     def search(self, seq, query):
+        if self._pp_on():
+            self._out.extend(self.pp.search(seq, query))
+            return
         self._seq = seq
         self._ver += 1
         self._search = Search(self._index, query, self._search)
@@ -1149,6 +1189,8 @@ class Browser(object):
                     pass
         else:
             self.swap_off()
+            if self.pp is not None:
+                self.pp.close()
             try:
                 self._b().stop_preview()
             except Exception:  # noqa: BLE001
@@ -1182,7 +1224,19 @@ class Browser(object):
             else:
                 self.swap_off()
         elif op == "br_step":
-            self.step(1 if int(w[1]) > 0 else -1)
+            d = 1 if int(w[1]) > 0 else -1
+            if self.step_is_pp():
+                self.pp.step(self._selected_device(), d)
+            else:
+                self.step(d)
+        elif op == "pp_open":
+            self.pp_open()
+        elif op == "pp_close":
+            if self.pp is not None:
+                self.pp.close()
+            self._roots_sent = None   # Live's roots again
+        elif op == "pp_load" and len(w) > 2 and self.pp is not None:
+            self.pp.pick(w[1], " ".join(w[2:]))
         elif op == "br_vol":
             self.set_volume(float(w[1]))
 
@@ -1223,11 +1277,19 @@ class Browser(object):
             if changed:
                 self._ver += 1
                 self._out.extend(self.listing("?%d" % self._seq, 0, 40))
+        if self.pp is not None:
+            try:
+                self._out.extend(self.pp.tick(now))
+            except Exception as e:  # noqa: BLE001
+                self._log("presets: %r" % (e,))
         if self.on:
             resend = now - self._resent >= RESEND
             if resend:
                 self._resent = now
-            roots = "BRR\t" + "\t".join("%s\x1f%s\x1f%d" % (k, n, c) for k, n, c, _i in self.roots())
+            if self._pp_on():
+                roots = self.pp.roots_line()
+            else:
+                roots = "BRR\t" + "\t".join("%s\x1f%s\x1f%d" % (k, n, c) for k, n, c, _i in self.roots())
             if roots != self._roots_sent or resend:
                 self._roots_sent = roots
                 self._out.append(roots)

@@ -214,3 +214,13 @@ int plat_image_render(const char *path, long off, long len, const char *mode, do
     (void)path; (void)off; (void)len; (void)mode; (void)bw; (void)bh; (void)scale; (void)max_bytes; (void)w; (void)h; (void)s; (void)rgba;
     return -1;
 }
+
+/* ---- folders: the plug-in preset index is not built on Windows yet ---- */
+plat_dir *plat_dir_open(const char *path) { (void)path; return NULL; }
+const char *plat_dir_next(plat_dir *d, int *is_dir, int *is_link) { (void)d; *is_dir = *is_link = 0; return NULL; }
+void plat_dir_close(plat_dir *d) { (void)d; }
+int plat_file_info(const char *path, int64_t *size, int64_t *mtime_ns, int *is_dir) { (void)path; (void)size; (void)mtime_ns; (void)is_dir; return -1; }
+int plat_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? 0 : -1; }
+const char *plat_home(void) { const char *h = getenv("USERPROFILE"); return h ? h : "C:\\"; }
+int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg) { (void)fn; (void)arg; return 0; }
+int plat_asks_permission(const char *path) { (void)path; return 0; }

@@ -36,6 +36,7 @@ from .globalpage import GlobalPage, OPS as GLOBAL_OPS
 from .meters import RtMeters
 from .mixer import MixerPage, _param as mixer_param
 from .pads import Pads
+from .presets import PluginPresets
 from .session import COMMANDS as SESSION_COMMANDS, Session
 from .setupstatus import SetupStatus
 from .structure import NotesCache, SongCache, Watch
@@ -141,6 +142,13 @@ class LiveRemote(object):
         self._pr_checked = 0.0
         self._autom = Automation(self._log, self._helper_file)   # automation of every parameter, saved curves
         self._devpage.where = lambda p: self._autom.where(self._devpage.track(), p, self._index_of)
+        self._presets = PluginPresets(self._log, self._song, track=self.mpc_track, helper_send=self._devpage._helper_send,
+                                      step=self._pp_step,
+                                      saved_format=lambda t, d: self._autom.plugin_format(self._song, t, d))   # a plug-in's presets
+        self._presets._undo = lambda: self._journal.run("undo", quiet=True)   # its self-test takes a failed load back
+        self._browser.pp = self._presets
+        self._devpage.preset_line = self._presets.xr_line   # the device page's XR line
+        self._presets.changed = lambda: setattr(self._devpage, "_xr_t", 0.0)   # it is read again at once
         self._userq.where = lambda t, p: self._autom.where(t, p, self._index_of)
         self._start_wait = None      # Live's start asked for, Live not running yet (Link's bar): until when (SW)
         self._st_seen = self._song.start_time
@@ -977,6 +985,7 @@ class LiveRemote(object):
                          "reenable", "next_cue", "prev_cue", "select", "fold", "view", "back_to_arranger", "clip_select",
                          "follow", "punch_in", "punch_out", "rec_quant", "link", "scale_mode", "ae", "pr_open", "pr_close",
                          "xb", "xd", "mxget", "br_on", "br_list", "br_preview", "br_search", "br_swap", "br_vol", "mixv", "mtr",
+                         "pp_open", "pp_close", "pp_load",
                          "pads", "drum_scroll", "gw", "gbox", "gl", "gr", "gst", "gsa", "gsf", "gsel", "describe", "uq",
                          "uq_assign", "uq_clear", "dialog", "save", "rec_take", "rec_auto", "rec_auto_end", "monitor", "track_new", "cue_add",
                          "wave_need", "sel"))   # sel: the MPC's own selection, nothing of Live's Set changes
@@ -1250,6 +1259,8 @@ class LiveRemote(object):
             return A({"midi": "New MIDI track", "audio": "New audio track", "return": "New return track"}.get(kind, "New track"),
                      undosteps.song_value(s, "tracks"))
         mt = self.mpc_track()
+        if op == "br_step" and self._browser.step_is_pp():
+            return None   # a plug-in's own preset: presets.py makes its step when the preset is loaded (_pp_step)
         if op in ("br_load", "br_step"):
             return A(lambda: self._browser.loaded or ("Load" if op == "br_load" else "Preset"),
                      undosteps.track_devices(mt) if mt is not None else None)
@@ -1269,6 +1280,19 @@ class LiveRemote(object):
                   "gcmove": "Move clip", "gcset": "Clip settings"}
             return A("Session: %s" % sn.get(op, "edit"), self._session_reader())
         return A()   # anything else that edits: its own step, named by what it changed
+
+    def _pp_step(self, name, run, readers, after_undo):
+        """a plug-in preset's load (presets.py) as one undo step of its own; False: not in this tick (it already made
+        a step, or an extension tool's session is open), the load waits for the next one"""
+        j = getattr(self, "_journal", None)
+        if j is None:
+            run()
+            return True
+        xs = getattr(self, "_xs", None)
+        if j.used or (xs is not None and (xs.s is not None or xs.ending is not None)):
+            return False
+        j.action(name, run, extra=readers, quiet=True, after_undo=after_undo)
+        return True
 
     def _helper_file(self, line, path):
         """a request about a file to lrhelper: the file opened here, in Live, and handed over (macOS); else its path.
@@ -1625,7 +1649,7 @@ class LiveRemote(object):
             return
         elif op in GLOBAL_OPS:   # Tempo page, tap tempo, Live's dialogs
             self._global.command(s, op, w)
-        elif op.startswith("br_"):   # browser (no structure check: the wheel sends these often)
+        elif op.startswith("br_") or op.startswith("pp_"):   # browser (no structure check: the wheel sends these often)
             self._browser.command(op, w)
             return
         elif op == "rec_auto" and len(w) > 1:   # rec_auto <start beats>: an automation pass (AutoPass, Shift + Overdub)

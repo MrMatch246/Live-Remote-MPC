@@ -1,6 +1,7 @@
 /* view_devices.c: Devices (Program Edit), the device page in the upper pane: Push 3's page (devview.c) with Live's
  * graphics (devvis.c). Q-Links: the 4 columns in the gold frame; the Q-Link key moves the frame to the other half,
- * then to the next of Ableton's banks. Action row: the banks, the device's options (Push's upper buttons), On. */
+ * then to the next of Ableton's banks. Action row: the banks, the device's options (Push's upper buttons), Presets (a
+ * plug-in's own preset library, view_browser.c), Panel, On, Move. */
 
 /* ---- drawing less (the MPC's CPU): the page's damage ----
  * What the page showed when it was last drawn whole or last asked: the frame (the pane, the layout, the device's
@@ -139,7 +140,8 @@ static void dv_bank_text(char *b, size_t n) {
     if (pg_have && xdev.name[0]) snprintf(b, n, "%s  %d-%d", xbank.count ? pg_bank_name() : "", qbank * 4 + 1, qbank * 4 + 4);
     else b[0] = 0;
 }
-enum { DV_BANK, DV_OPTION, DV_ONOFF, DV_MOVE, DV_PANEL };
+static void brw_presets(void);   /* view_browser.c: the Browser on a plug-in's own presets */
+enum { DV_BANK, DV_OPTION, DV_ONOFF, DV_MOVE, DV_PANEL, DV_PRESETS };
 static int dv_on(void) { int i = vpar_i("Device On"); return i < 0 || xall[i].value > 0.5; }
 static int dv_actions(struct uiact *a, int max) {
     int n = 0;
@@ -154,6 +156,9 @@ static int dv_actions(struct uiact *a, int max) {
         a[n].id = DV_OPTION; a[n].arg = o; a[n].on = xopt[o].active;
         snprintf(a[n].label, sizeof a[n].label, "%s", xopt[o].choices[cur]);
         n++;
+    }
+    if (pg_presets_offered() && n < max) {   /* a plug-in's own presets (the Browser on them) */
+        a[n].id = DV_PRESETS; a[n].arg = 0; a[n].on = 0; snprintf(a[n].label, sizeof a[n].label, "Presets"); n++;
     }
     if (mp_available() && n < max) {   /* a Max device's own panel, or Ableton's banks (maxpanel.c) */
         a[n].id = DV_PANEL; a[n].arg = 0; a[n].on = !mp.off; snprintf(a[n].label, sizeof a[n].label, "Panel"); n++;
@@ -173,7 +178,15 @@ static void dv_action(int id, int arg) {
     case DV_ONOFF: live_cmd("xon"); break;
     case DV_MOVE: live_cmd("xmv %d", arg); break;
     case DV_PANEL: mp.off = !mp.off; pg_changed(); break;
+    case DV_PRESETS: brw_presets(); break;
     }
+}
+/* the message line: the device and the plug-in preset it has (Live's window cannot show it) */
+static int dv_context(char *b, size_t n) {
+    const char *pn = pg_preset_name();
+    if (!pg_have || !xdev.name[0] || !pn[0]) return 0;
+    snprintf(b, n, "%s \xC2\xB7 Preset %s", xdev.name, pn);
+    return 1;
 }
 static void dv_qlinks(struct uiql *q) {
     if (!pg_have) return;
@@ -224,9 +237,9 @@ static const char *const dv_help[] = {
     "Wheel", "the next / previous device",
     "Wheel press", "nothing here (on / off: the On button)",
     "Shift + Copy", "delete the device (asks first)",
-    "Shift + Program Edit", "Swap: the Browser on this device's presets",
-    "Shift + -", "the device's previous preset or sample",
-    "Shift + +", "the device's next preset or sample",
+    "Shift + Program Edit", "Swap: the Browser on this device's presets (a plug-in: its Presets)",
+    "Shift + -", "the device's previous preset or sample (a plug-in: in its own presets)",
+    "Shift + +", "the device's next preset or sample (a plug-in: in its own presets)",
     "Erase + Q-Link", "the parameter to Live's default (a list or a switch has none)",
     "#Q-Links", "",
     "Q-Links", "the four parameters in the gold frame",
@@ -236,6 +249,7 @@ static const char *const dv_help[] = {
     "Banks", "Ableton's banks of the device",
     "Options", "the device's switches, named by their choice",
     "Panel", "a Max device: its own panel or the banks",
+    "Presets", "a plug-in: its own preset library (the Browser on it); the loaded preset shows in the device row",
     "On", "the device on / off",
     "Move <, Move >", "move it in the chain",
     NULL};
@@ -245,5 +259,5 @@ static const struct viewdef vw_devices = {
     .draw = dv_draw, .touch = dv_touch, .wheel = dv_wheel,
     .actions = dv_actions, .action = dv_action,
     .qlinks = dv_qlinks, .qturn = dv_qturn, .qtouch = dv_qtouch, .del = dv_del, .bank = dv_bank, .bank_text = dv_bank_text,
-    .tick = dv_tick, .damage = dv_damage,
+    .tick = dv_tick, .damage = dv_damage, .context = dv_context,
 };

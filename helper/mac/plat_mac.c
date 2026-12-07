@@ -3,6 +3,7 @@
  * (SMAppService), so the app is what macOS shows and asks about (Local Network: once). */
 #include "../core/lrh.h"
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
@@ -353,5 +354,90 @@ int plat_image_render(const char *path, long off, long len, const char *mode, do
     CGContextDrawImage(cx, CGRectMake(0, ph - dh * s, dw * s, dh * s), img);
     CGContextRelease(cx); CGImageRelease(img);
     *w_out = (uint32_t)pw; *h_out = (uint32_t)ph; *s_out = (float)s; *rgba = px;
+    return 0;
+}
+
+/* ---- folders ---- */
+struct plat_dir { DIR *d; char path[1024]; };
+plat_dir *plat_dir_open(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return NULL;
+    plat_dir *p = calloc(1, sizeof *p);
+    if (!p) { closedir(d); return NULL; }
+    p->d = d; snprintf(p->path, sizeof p->path, "%s", path);
+    return p;
+}
+const char *plat_dir_next(plat_dir *d, int *is_dir, int *is_link) {
+    struct dirent *e;
+    while ((e = readdir(d->d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        *is_link = e->d_type == DT_LNK; *is_dir = e->d_type == DT_DIR;
+        if (e->d_type == DT_UNKNOWN) {   /* some file systems do not say: ask */
+            char full[2048]; struct stat sb;
+            snprintf(full, sizeof full, "%s/%s", d->path, e->d_name);
+            if (lstat(full, &sb) == 0) { *is_link = S_ISLNK(sb.st_mode); *is_dir = S_ISDIR(sb.st_mode); }
+        }
+        return e->d_name;
+    }
+    return NULL;
+}
+void plat_dir_close(plat_dir *d) { if (d) { closedir(d->d); free(d); } }
+int plat_file_info(const char *path, int64_t *size, int64_t *mtime_ns, int *is_dir) {
+    struct stat sb;
+    if (stat(path, &sb)) return -1;
+    if (size) *size = (int64_t)sb.st_size;
+    if (mtime_ns) *mtime_ns = (int64_t)sb.st_mtimespec.tv_sec * 1000000000 + sb.st_mtimespec.tv_nsec;
+    if (is_dir) *is_dir = S_ISDIR(sb.st_mode);
+    return 0;
+}
+int plat_mkdir(const char *path) { return mkdir(path, 0755) == 0 || errno == EEXIST ? 0 : -1; }
+const char *plat_home(void) { const char *h = getenv("HOME"); return h ? h : "/tmp"; }
+
+/* the NKS presets Komplete Kontrol's database lists (its own files and every vendor's it found) and its content folders
+ * it has not read yet (fn gets those as folders), read with the system's sqlite3 (immutable: never a lock on a database
+ * another program uses); its paths are "Volume:a:b:name" */
+static void nks_query(const char *uri, const char *sql, int is_dir, void (*fn)(const char *, int, void *), void *arg, int *n) {
+    char cmd[2400];
+    snprintf(cmd, sizeof cmd, "/usr/bin/sqlite3 -readonly -noheader 'file:%s?immutable=1' \"%s\" 2>/dev/null", uri, sql);
+    FILE *f = popen(cmd, "r");
+    if (!f) return;
+    char line[3000];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *colon = strchr(line, ':');   /* the volume, then the folders */
+        if (!colon) continue;
+        *colon = 0;
+        char path[3200]; size_t o = (size_t)snprintf(path, sizeof path, "/Volumes/%s/", line);
+        for (char *s = colon + 1; *s && o + 1 < sizeof path; s++) path[o++] = *s == ':' ? '/' : *s == '/' ? ':' : *s;
+        while (o > 1 && path[o - 1] == '/') o--;
+        path[o] = 0;
+        fn(path, is_dir, arg); (*n)++;
+    }
+    pclose(f);
+}
+int plat_nks_files(void (*fn)(const char *path, int is_dir, void *arg), void *arg) {
+    char db[1200], uri[1600];
+    snprintf(db, sizeof db, "%s/Library/Application Support/Native Instruments/Komplete Kontrol/komplete.db3", plat_home());
+    if (access(db, R_OK) || access("/usr/bin/sqlite3", X_OK)) return 0;
+    size_t k = 0;
+    for (const char *s = db; *s && k + 4 < sizeof uri; s++) k += (size_t)(*s == ' ' ? snprintf(uri + k, sizeof uri - k, "%%20") : snprintf(uri + k, sizeof uri - k, "%c", *s));
+    if (strchr(uri, '\'') || strchr(uri, '"')) return 0;
+    int n = 0;
+    nks_query(uri, "select file_name from k_sound_info where file_ext in ('nksf', 'nksfx')", 0, fn, arg, &n);
+    nks_query(uri, "select p.path from k_content_path p where not exists "
+                   "(select 1 from k_sound_info s where s.content_path_id = p.id)", 1, fn, arg, &n);
+    return n;
+}
+
+int plat_asks_permission(const char *path) {
+    char real[PATH_MAX];
+    if (!realpath(path, real)) snprintf(real, sizeof real, "%s", path);   /* (a link onto another volume counts as there) */
+    if (!strncmp(real, "/Volumes/", 9)) return 1;
+    static const char *const homes[] = {"Documents", "Desktop", "Downloads", "Library/Mobile Documents"};
+    for (int i = 0; i < 4; i++) {
+        char d[1200]; snprintf(d, sizeof d, "%s/%s", plat_home(), homes[i]);
+        size_t l = strlen(d);
+        if (!strncmp(real, d, l) && (real[l] == '/' || !real[l])) return 1;
+    }
     return 0;
 }

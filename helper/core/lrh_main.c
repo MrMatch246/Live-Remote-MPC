@@ -13,7 +13,7 @@
  *    localhost 47807), the script's state for the MPC (localhost 47805: u16 MPC port + payload, relayed), waveform
  *    peaks and Max for Live panels the script asks for (localhost 47830, and on macOS the file channel: the script
  *    opens the audio file inside Live and hands the open file over, so the helper never needs a file permission of
- *    its own). The helper owns these ports: when one is taken (a second helper), it exits and is started again.
+ *    its own), and the plug-in preset index and its conversions (lrh_presets.c). The helper owns these ports: when one is taken (a second helper), it exits and is started again.
  * 4. Its status for the installer's checks (plat_status_path(), JSON, every 2 s): version, the MPC heard, the ports,
  *    Live running, the real-time receiver.
  *
@@ -129,14 +129,16 @@ static int midi_ok;
 static void write_status(long frames_total) {
     char net[1024]; lrh_net_status(net, sizeof net);
     char tmp[1100], body[2048];
-    long pads = 0, notes = 0, wfd = 0, wpath = 0, wfail = 0, wasked = 0, wresent = 0;
+    long pads = 0, notes = 0, wfd = 0, wpath = 0, wfail = 0, wasked = 0, wresent = 0, pplug = 0, ppre = 0, pconv = 0, pfail = 0;
     lrh_pads_status(&pads, &notes); lrh_waves_status(&wfd, &wpath, &wfail, &wasked, &wresent);
+    lrh_pp_status(&pplug, &ppre, &pconv, &pfail);
     snprintf(body, sizeof body,
              "{\"version\": \"%s\", \"pid\": %d, \"time\": %.0f, \"midi\": %s, \"live_running\": %s, "
              "\"realtime\": \"%s\", \"frames\": %ld, \"pad_packets\": %ld, \"notes\": %ld, "
-             "\"waves_from_live\": %ld, \"waves_by_path\": %ld, \"waves_failed\": %ld, \"waves_asked\": %ld, \"waves_resent\": %ld, %s}\n",
+             "\"waves_from_live\": %ld, \"waves_by_path\": %ld, \"waves_failed\": %ld, \"waves_asked\": %ld, \"waves_resent\": %ld, "
+             "\"preset_plugins\": %ld, \"presets\": %ld, \"presets_converted\": %ld, \"presets_failed\": %ld, %s}\n",
              plat_version(), (int)getpid(), plat_now(), midi_ok ? "true" : "false", plat_live_running() ? "true" : "false",
-             rt_status, frames_total, pads, notes, wfd, wpath, wfail, wasked, wresent, net);
+             rt_status, frames_total, pads, notes, wfd, wpath, wfail, wasked, wresent, pplug, ppre, pconv, pfail, net);
     snprintf(tmp, sizeof tmp, "%s.tmp", plat_status_path());
     FILE *f = fopen(tmp, "w");
     if (!f) return;
@@ -155,6 +157,7 @@ int main(int argc, char **argv) {
     if (plat_net_init()) { lrh_log("no network"); return 1; }
     if (lrh_net_start()) return 1;   /* a port is taken: another helper runs (launchd starts this one again later) */
     midi_ok = lrh_pads_start() == 0;
+    lrh_pp_init();
     lrh_log("Live Remote helper %s started.", plat_version());
     double last_sent = 0, last_full = 0, last_state = 0, last_hello = 0, last_status = 0;
     long frames = 0, frames_total = 0, sent = 0, timeouts = 0, meter_pkts = 0; double stat_t = plat_now(), stall_since = 0;

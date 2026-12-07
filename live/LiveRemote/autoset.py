@@ -49,11 +49,15 @@ class Env(object):
         return e
 
 
+PLUGIN_INFO = {"VstPluginInfo": "vst2", "Vst3PluginInfo": "vst3", "AuPluginInfo": "au"}   # a plug-in device's format
+
+
 class Dev(object):
-    __slots__ = ("cls", "params", "chains", "nparams")
+    __slots__ = ("cls", "params", "chains", "nparams", "plugin")
 
     def __init__(self, cls):
         self.cls = cls
+        self.plugin = ""    # a plug-in device: its format (PLUGIN_INFO), else ""
         self.params = []    # (key, Env) of the automated ones
         self.chains = []    # [Chain]
         self.nparams = 0
@@ -143,6 +147,8 @@ def read_set(path, pause=None):
                     in_chain = chains and (not devs or chains[-1][1] > devs[-1][1])
                     (chains[-1][0].devices if in_chain else track.devices).append(dv)
                     devs.append((dv, d, {}))
+                elif tag in PLUGIN_INFO and stack[-2] == "PluginDesc" and devs and devs[-1][1] == d - 2:
+                    devs[-1][0].plugin = PLUGIN_INFO[tag]   # the plug-in's format (VST2, VST3, Audio Unit)
                 elif stack[-2] in CHAIN_HOLDERS and devs and devs[-1][1] == d - 2:   # a rack's chain
                     ch = Chain()
                     devs[-1][0].chains.append(ch)
@@ -334,6 +340,7 @@ def lras_tracks(text):
             continue
         elif k == "D":
             d = Dev(f[2])
+            d.plugin = f[3] if len(f) > 3 else ""
             devs[int(f[0])] = d
             (chains[int(f[1])].devices if int(f[1]) >= 0 else track.devices).append(d)
         elif k == "C":

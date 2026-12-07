@@ -52,6 +52,8 @@
 #   (<i>: a column of the page, or @<k> the device's parameter k: a Max device's panel, maxpanel.py)
 #   xd <device id>, xon (the page's device on / off),
 #   xmv <steps> (move the page's device in its chain)
+# XR <device id> <state> <plugin> <preset> <message>: the device's own presets (presets.py), read again on a new device
+# and once a second
 import json
 import time
 
@@ -733,6 +735,7 @@ class DevicePage(object):
             self._sent = {}
             if dev is not None:
                 sections = dict(page_sections(j, banks, params, device_state(dev), True, remap, wave, xa), XL=sections["XL"])
+        sections["XR"] = self._preset_section(live_dev if dev is not None else None, sections)
         self._max_banks(sections, dev, j)
         if sections.get("XP") is not None:   # each column's parameter as the automation lists name it (automation.py)
             sections["XP"] = [l + "\t" + self._where(c) for c, l in enumerate(sections["XP"])]
@@ -741,6 +744,25 @@ class DevicePage(object):
                 self._sent[k] = sections[k]
                 lines += sections[k]
         return lines + self._maxpanel_lines(dc, dev, j)
+
+    preset_line = None   # (device, id) -> the XR line: the device's own presets (presets.py; the script sets it)
+
+    def _preset_section(self, dev, sections):
+        """XR: what the device's Presets button offers and the preset it has; read again on a new device and once a
+        second (a load, a self-test, a new index)"""
+        did = (sections.get("XD") or ["XD\t"])[0].split("\t")[1] if sections.get("XD") else ""
+        key = (id(dev), did)
+        now = time.time()
+        if self.preset_line is None:
+            return None
+        if key != getattr(self, "_xr_key", None) or now - getattr(self, "_xr_t", 0.0) > 1.0:
+            try:
+                self._xr = [self.preset_line(dev, did)] if dev is not None else ["XR\t%s\t-" % did]
+            except Exception as e:  # noqa: BLE001
+                self._log("device page presets: %r" % (e,))
+                self._xr = ["XR\t%s\t-" % did]
+            self._xr_key, self._xr_t = key, now
+        return self._xr
 
     def _maxpanel_lines(self, dc, dev, j):
         """XPI (the device parameter of each of the 8 columns) and a Max device's panel (maxpanel.py: XM, XMB), sent
@@ -1065,7 +1087,7 @@ def _same_track(dev, track):
 # the views of Push2's model the page reads (Root.to_json(root_keys)); visualisationSettings is read apart (_model_json)
 MODEL_KEYS = ("deviceParameterView", "simplerDeviceView", "compressorDeviceView", "editModeOptionsView", "devicelistView",
               "deviceVisualisation")
-SECTION_ORDER = ("XPAL", "XD", "XB", "XP", "XO", "XL", "XV", "XE", "XW", "XA")
+SECTION_ORDER = ("XPAL", "XD", "XB", "XP", "XO", "XL", "XV", "XE", "XR", "XW", "XA")
 STATE_KEYS = ("global_mode", "oversample", "edit_mode", "oscillator_1_wavetable_category",
               "oscillator_1_wavetable_index", "oscillator_2_wavetable_category", "oscillator_2_wavetable_index",
               "oscillator_1_effect_mode", "oscillator_2_effect_mode", "filter_routing", "mono_poly", "unison_mode",

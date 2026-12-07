@@ -226,8 +226,19 @@ headless inside Live (see the README). The gold frame marks the four columns the
 - **Wheel**: the next / previous device. **Q-Link key**: the next four parameters, through every bank and round again.
 - **Shift + Copy** deletes the device; **Shift + Program Edit** opens Swap (the Browser on the device's presets);
   **Shift + - / +** steps through presets or samples in place.
-- **Action row**: the device's banks (Ableton's names), Options (the device's switches), Panel (Max devices), On, Move
-  < / Move >.
+- **Action row**: the device's banks (Ableton's names), Options (the device's switches), Presets (plug-ins), Panel (Max
+  devices), On, Move < / Move >.
+- **Presets** (plug-ins): the Browser on the plug-in's own preset library (also Shift + Program Edit): its folders, then
+  Authors and Tags where the presets name them, and a search over names, authors, tags and folders. The preset the
+  cursor rests on loads into the device (Auto Load; at once on a press, one load at a time, the newest pick wins), as
+  one undo step "<track>: Preset <name>"; the device row and the message line name the preset the device has (Live
+  cannot show it). Sources: VST3 and Audio Unit presets; VST2 programs and banks (.fxp, .fxb) and NKS presets, by
+  the plug-in's id in them, where its VST3 or AU version takes them (found out once per plug-in version by loading
+  two of them and comparing Live's parameters; a plug-in that shows no parameters cannot be checked); and a few
+  synths' own preset files. The helper indexes them on the Mac; a preset is loaded through one preset file per
+  plug-in in the User Library (Live Remote/Plug-in Presets), which Live reads at each load and never applies by
+  itself. A VST2 device cannot take presets in Live: the page says which version is needed; a plug-in whose presets
+  failed their check says so too.
 - **Graphics**: for many devices the page shows the device's visualisation. Some are drawn on the MPC from the
   parameter values (filter and EQ curves, LFOs, envelopes, waveshapers); others are Live's own images, sent by Live
   over its real-time channel and forwarded by the helper.
@@ -255,7 +266,8 @@ Live's browser: its places, folders, Collections (colour tags) and Recents.
 - **Search**: an on-screen keyboard; the results stay tappable.
 - **Load to New Track**: a new MIDI or audio track after the selected one, with the entry loaded.
 - **Swap** (Shift + Program Edit): the Browser on the selected device's presets; Load replaces the device, Previous
-  / Next step through the presets in place.
+  / Next step through the presets in place. On a plug-in with presets: its Presets (section 6.5).
+- A plug-in's VST3 and Audio Unit presets are its children (a plug-in that holds presets opens like a folder).
 - Q-Links: Preview Volume, Jump to the next / previous initial.
 
 ### 6.8 Tempo (Shift + Tap Tempo)
