@@ -301,7 +301,7 @@ static void cl_set_tab(int tab) {   /* tab: CL_* or 100 + a tool point */
     else { cl_tab = tab; ct_point = 0; }
     ui_dirty_view(&vw_clip); model_dirty = 1;
 }
-static void cl_tab_to(int tab) {   /* leaving a tool's tab with its result in Live: Apply / Discard first */
+static void cl_tab_to(int tab) {   /* leaving a tool's tab with its result in Live: it is kept (Apply) first */
     int now = cl_tab == CL_TOOL ? 100 + ct_point : cl_tab;
     if (tab == now) { if (tab >= 100 && ct_list && xs.open && xs.tool >= 0) { ct_list = 0; ct_dirty = 1; } return; }
     if (cl_tab == CL_TOOL && xs.open) { xs_leave(cl_set_tab, tab); return; }
@@ -492,7 +492,7 @@ static const char *const cl_help_tool[] = {
     "Erase + Q-Link", "the parameter's default",
     "Re-roll", "a new roll of the dice (tools that use chance)",
     "Tools", "the list again; another tool replaces the result",
-    "Leaving", "another view, track or tab, Exit or Power off: Apply / Discard, or what Settings > Leaving unapplied tools says",
+    "Leaving", "another view, track or tab, Exit or Power off: the result is kept, as Apply (only Cancel discards)",
     "Piano roll", "the result as Live has it; drag scrolls, pinch zooms",
     NULL};
 static const char *const *cl_help_now(void) {

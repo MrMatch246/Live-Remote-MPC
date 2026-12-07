@@ -86,7 +86,7 @@ static int ui_shift_now(void) { return ui_shift(); }
 static int ui_cf_open(void);             /* the confirm sheet (Erase, Delete) */
 static const struct viewdef vw_confirm;
 static const struct viewdef *ui_sheet(void) {
-    return dlg_open() ? &vw_dialog : ui_cf_open() ? &vw_confirm : xs_sheet_open() ? &vw_xsleave : addl_open() ? &vw_addlist : NULL;
+    return dlg_open() ? &vw_dialog : ui_cf_open() ? &vw_confirm : addl_open() ? &vw_addlist : NULL;
 }
 static const struct viewdef *ui_fview(void) { return ui_sheet() ? ui_sheet() : ui.overlay ? ui.overlay : ui.view[ui.focus]; }
 static int ui_nviews(void) { return UI_NVIEWS; }
@@ -1720,7 +1720,7 @@ static void ui_touch_down(int s) {
 static int ui_finger_view_up(int s) {
     const struct viewdef *v = uit[s].v;
     if (!v) return 0;
-    if (v == &vw_dialog || v == &vw_addlist || v == &vw_xsleave) return ui_sheet() == v;
+    if (v == &vw_dialog || v == &vw_addlist) return ui_sheet() == v;
     if (v->pane == UI_OVERLAY) return !ui_sheet() && ui.overlay == v;
     return 1;
 }
@@ -2094,7 +2094,7 @@ static void ui_init(void) {
 /* a known start (test hook 'R', the test host's reset): nothing held, no popup, help, legend, overlay or ring; Song in
  * the lower pane (its overview) with the focus, Devices above, Compact, no history */
 static void ui_reset(void) {
-    xs_reset(); xsl.open = 0; ct_new.on = 0; ct_point = 0; ct_list = 1;   /* no tool's session */
+    xs_reset(); ct_new.on = 0; ct_point = 0; ct_list = 1;   /* no tool's session */
     for (int i = 0; i < UI_NKEYS; i++) {   /* keys with a held meaning let go */
         if (!ui_key_down[i]) continue;
         if (ui_keys[i].fn == k_mute) pads_track_hold(0);

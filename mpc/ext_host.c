@@ -19,9 +19,8 @@
  *   - Apply (wheel press, the action row) keeps it: xs_commit names Live's one undo step "Transform: <tool>";
  *     Cancel (-, the action row, Undo) restores the clip: xs_cancel;
  *   - leaving otherwise (another view, another track or tab, Exit, Power off, a command that makes another undo step:
- *     the script holds it and says XS held) asks Apply / Discard on a sheet, or does what Settings > Leaving
- *     unapplied tools says. lrmpc ending without a word (SIGTERM) does that setting's Apply, else Discard; lrmpc gone
- *     silent, the script ends the session by the same rule. */
+ *     the script holds it and says XS held) keeps the result, as Apply: only Cancel discards. lrmpc ending without a
+ *     word (SIGTERM) applies too; lrmpc gone silent, the script applies the session the same way. */
 #include <ctype.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -364,8 +363,6 @@ static double xh_norm(int ti, int p, double v) {   /* 0..1 for the dial */
 #define XS_GAP 0.10      /* at most one result to Live this often while values change (the newest always goes) */
 #define XS_RESEND 0.8    /* a result, the begin or the end without an answer: sent again */
 #define XS_GIVEUP 4.0    /* an end the script does not answer (nor says "ending"): the session is closed here anyway */
-enum { XSL_ASK, XSL_APPLY, XSL_DISCARD };
-static int xs_leave_policy = XSL_ASK;   /* Settings > Leaving unapplied tools (settings.conf tool_leave) */
 static struct {
     int open;               /* a target is chosen (the Transform / Generate tab is on it) */
     int point;              /* LRX_TRANSFORM / LRX_GENERATE */
@@ -385,7 +382,6 @@ static struct {
     double begin_t;
     int wrote;              /* a result went to Live: it changed */
     int ending;             /* 1 apply, 2 discard, 3 Keep + Next sent: waiting for XS done / next */
-    int next_clip;          /* Keep + Next: the clip alone (else its time on every track) */
     int next_wait;          /* Keep + Next: the tool goes on on the duplicate once its notes are here (pr) */
     double next_t;
     double end_t, end_first_t;
@@ -511,8 +507,7 @@ static void xs_rerun(void) { if (xs.open && xs.tool >= 0 && !xs.ending) xs_run()
 
 /* ---- to the script ---- */
 static void xs_send_begin(void) {
-    static const char *const pol[3] = {"ask", "apply", "discard"};
-    const char *p = pol[bnd(xs_leave_policy, 0, 2)];
+    const char *p = "apply";   /* (the script ends a session whose MPC went silent so: leaving keeps the result) */
     if (xs.target == LRX_CLIP) live_cmd("xs_begin %d %d clip %.4f 0 %s", xs.sid, xs.track, xs.start, p);
     else if (xs.target == LRX_NEW_SLOT) live_cmd("xs_begin %d %d slot %d %.4f %s", xs.sid, xs.track, (int)xs.start, xs.length, p);
     else live_cmd("xs_begin %d %d range %.4f %.4f %s", xs.sid, xs.track, xs.start, xs.length, p);
@@ -670,15 +665,15 @@ static void xs_end(int apply) {   /* Apply (1) or Cancel (0) */
     xs_changed();
 }
 
-/* ---- Keep + Next (a Generate page): Apply, the clip's time again right after it on every track (or the clip alone;
- * the script places it: see xsession.py), and the same tool, its page and its state go on in the clip's copy with a
- * new roll ---- */
-static void xs_keep_next(int clip_only) {
+/* ---- Keep + Next (a Generate page): Apply, the clip again right after itself (arrangement: at its end; Session: the
+ * slot below; the script places it: see xsession.py), and the same tool, its page and its state go on in the copy with
+ * a new roll ---- */
+static void xs_keep_next(void) {
     if (!xs.open || xs.ending || xs.next_wait || xs.point != LRX_GENERATE) return;
     if (!xs.begun || (!xs.wrote && xs.sent_seq == 0)) { ui_flash("Nothing made yet to keep"); return; }
     if (xs.sent_seq != xs.seq) xs_send_result();
-    xs.ending = 3; xs.next_clip = clip_only; xs.end_t = xs.end_first_t = now_s();
-    live_cmd("xs_next %d %d %s %s", xs.sid, xs.seq, clip_only ? "clip" : "time", xs.name);
+    xs.ending = 3; xs.end_t = xs.end_first_t = now_s();
+    live_cmd("xs_next %d %d %s", xs.sid, xs.seq, xs.name);
     xs_changed();
 }
 static void xs_applied_tool(void) {   /* the tool may keep what it made (a history) */
@@ -723,83 +718,12 @@ static void xs_next_tick(double t) {
     xs_run();
 }
 
-/* ---- the leave sheet: Apply / Discard, Don't ask again ---- */
-static struct { int open, sel, dont, down; void (*then)(int); int arg; char title[120]; } xsl;
-static void settings_save(void);
-static void xs_leave_done(int apply) {
-    void (*then)(int) = xsl.then; int arg = xsl.arg;
-    if (xsl.dont) { xs_leave_policy = apply ? XSL_APPLY : XSL_DISCARD; settings_save(); }
-    xsl.open = 0; xsl.then = NULL; model_dirty = 1;
-    xs_end(apply);
+/* ---- leaving a tool otherwise than by Cancel (another view, track or tab, Exit, Power off, an edit that makes an
+ * undo step of its own): its result is kept, as Apply (nothing in Live: the session just ends); then(arg) follows ---- */
+static void xs_leave(void (*then)(int), int arg) {
+    if (xs.open && !xs.ending) xs_end(xs_dirty_live());
     if (then) then(arg);
 }
-/* leaving the tool otherwise than by Apply / Cancel: the setting decides, or the sheet asks; then(arg) follows */
-static void xs_leave(void (*then)(int), int arg) {
-    if (xsl.open) { if (then) then(arg); return; }   /* asked already: the answer ends it */
-    if (!xs.open || xs.ending) { if (then) then(arg); return; }
-    if (!xs_dirty_live()) { xs_end(0); if (then) then(arg); return; }   /* only the list was open: nothing to keep */
-    if (xs_leave_policy != XSL_ASK) { xs_end(xs_leave_policy == XSL_APPLY); if (then) then(arg); return; }
-    xsl.open = 1; xsl.sel = 0; xsl.dont = 0; xsl.down = -1; xsl.then = then; xsl.arg = arg;
-    snprintf(xsl.title, sizeof xsl.title, "Apply %s?", xs.name);
-    model_dirty = 1;
-}
-static int xs_sheet_open(void) { return xsl.open; }
-#define XSL_BOX_W 300
-static int xsl_box_y;
-static void xsl_draw(int x, int y, int w, int h, int focused) {
-    (void)x; (void)y; (void)w; (void)h; (void)focused;
-    int k0 = clx0, k1 = cly0, k2 = clx1, k3 = cly1;
-    clip_reset();
-    for (int yy = cly0; yy < cly1; yy++) for (int xx = clx0; xx < clx1; xx++) canvas[yy][xx] = blend(canvas[yy][xx], 0x000000, 170);
-    mark(0, 0, SW, SH);
-    static const char body[] = "Live plays the result. Apply keeps it as one undo step; Discard puts the clip back as it was.";
-    char lines[3][160]; int nl = sheet_wrap(&font_light19, body, lines, 3, SH_W - 64);
-    int ph = 32 + font_xlight37.height + 16 + nl * 28 + 16 + 40 + 24 + SH_BTN_H + 28, px = (SW - SH_W) / 2, py = (SH - ph) / 2;
-    rbox(px, py, SH_W, ph, 10, 0x262626);
-    rframe(px, py, SH_W, ph, 10, 1, 0x3A3C3A);
-    text_fit(&font_xlight37, px + 32, py + 28, xsl.title, 0xFFFFFF, SH_W - 64);
-    int ty = py + 28 + font_xlight37.height + 16;
-    for (int i = 0; i < nl; i++, ty += 28) text_fit(&font_light19, px + 32, ty, lines[i], 0xC8C8C8, SH_W - 64);
-    int bx = px + 32, by = ty + 16;
-    xsl_box_y = by;
-    if (xsl.sel == 2) rframe(bx - 8, by - 6, XSL_BOX_W, 40, 6, 2, UI_ACCENT);
-    rframe(bx, by + 1, 26, 26, 4, 2, xsl.dont ? 0xFFFFFF : 0x8A8C8A);
-    if (xsl.dont) for (int k = 0; k < 2; k++) { line_aa(bx + 6, by + 14 + k, bx + 11, by + 20 + k, 0xFFFFFF); line_aa(bx + 11, by + 20 + k, bx + 20, by + 8 + k, 0xFFFFFF); }
-    text(&font_light19, bx + 38, by + 14 - font_light19.height / 2, "Don't ask again", xsl.sel == 2 ? 0xFFFFFF : 0xC8C8C8);
-    static const char *lb[2] = {"Apply", "Discard"};
-    int gap = 12, bw = (SH_W - 64 - gap) / 2, yb = py + ph - 28 - SH_BTN_H;
-    sheet_nbtn = 2;
-    for (int i = 0; i < 2; i++) {
-        int xb = px + 32 + i * (bw + gap);
-        rbox(xb, yb, bw, SH_BTN_H, 6, i == xsl.sel ? 0x3A3C3A : 0x2E2E2E);
-        if (i == xsl.sel) rframe(xb - 3, yb - 3, bw + 6, SH_BTN_H + 6, 8, 2, UI_ACCENT);
-        text(&font_book19, xb + (bw - text_width(&font_book19, lb[i])) / 2, yb + (SH_BTN_H - font_book19.height) / 2, lb[i], 0xFFFFFF);
-        sheet_btn[i].x = xb; sheet_btn[i].y = yb; sheet_btn[i].w = bw; sheet_btn[i].h = SH_BTN_H;
-    }
-    clx0 = k0; cly0 = k1; clx1 = k2; cly1 = k3;
-}
-static int xsl_hit(int x, int y) {   /* 0 Apply, 1 Discard, 2 the box, -1 none */
-    int b = sheet_hit(x, y);
-    if (b >= 0) return b;
-    int bx = sheet_btn[0].x, by = xsl_box_y;
-    return x >= bx - 10 && x < bx + XSL_BOX_W && y >= by - 8 && y < by + 36 ? 2 : -1;
-}
-static int xsl_touch(int phase, int x, int y) {
-    int b = xsl_hit(x, y);
-    if (phase == 0) { xsl.down = b; if (b >= 0) xsl.sel = b; model_dirty = 1; return 1; }
-    if (phase == 2) {
-        if (b >= 0 && b == xsl.down) { if (b == 2) xsl.dont = !xsl.dont; else xs_leave_done(b == 0); }
-        xsl.down = -1; model_dirty = 1;
-    }
-    return 1;
-}
-static void xsl_wheel(int d, int shift) { (void)shift; xsl.sel = bnd(xsl.sel + (d > 0 ? 1 : -1), 0, 2); model_dirty = 1; }
-static void xsl_press(void) { if (xsl.sel == 2) { xsl.dont = !xsl.dont; model_dirty = 1; } else xs_leave_done(xsl.sel == 0); }
-static int xsl_back(void) { xs_leave_done(0); return 1; }   /* -: Discard (put back) */
-static const struct viewdef vw_xsleave = {
-    .name = "Apply", .key = "", .pane = UI_OVERLAY,
-    .draw = xsl_draw, .touch = xsl_touch, .wheel = xsl_wheel, .press = xsl_press, .back = xsl_back,
-};
 
 /* ---- from the script: XS <sid> ok <seq> | held | ending | done apply|discard | next <start>|- <why> | gone ---- */
 static void xs_line(const char *l) {
@@ -811,7 +735,7 @@ static void xs_line(const char *l) {
     } else if (!strcmp(what, "ending")) {   /* the script makes the session's history (its steps undone): it answers */
         if (xs.ending) xs.end_first_t = now_s();
     } else if (!strcmp(what, "held")) {
-        if (!xs.ending) xs_leave(NULL, 0);   /* another edit waits for this one: Apply / Discard first */
+        if (!xs.ending) xs_leave(NULL, 0);   /* another edit waits for this one: the result is kept first */
     } else if (!strcmp(what, "done")) {
         int applied = !strncmp(l + 2 + k, "apply", 5);
         char b[120]; snprintf(b, sizeof b, applied ? "Applied: %.100s" : "Discarded: %.100s", xs.name);
@@ -851,8 +775,7 @@ static void xs_tick(double t) {
             xs.end_t = t;
             if (xs.ending != 2) {
                 if (xs.acked_seq < xs.seq) xs_send_result();
-                if (xs.ending == 3) live_cmd("xs_next %d %d %s %s", xs.sid, xs.seq, xs.next_clip ? "clip" : "time", xs.name);
-                else live_cmd("xs_commit %d %d %s", xs.sid, xs.seq, xs.name);
+                live_cmd("%s %d %d %s", xs.ending == 3 ? "xs_next" : "xs_commit", xs.sid, xs.seq, xs.name);
             }
             else live_cmd("xs_cancel %d %s", xs.sid, xs.name);
         }
@@ -868,7 +791,7 @@ static void xs_tick(double t) {
 /* lrmpc ends without a word (SIGTERM): never left half done */
 static void xs_shutdown(void) {
     if (!xs.open || !xs.begun || (!xs.wrote && !xs.sent_seq)) return;
-    int apply = xs.ending ? xs.ending != 2 : xs_leave_policy == XSL_APPLY;   /* (an answer given: sent once more) */
+    int apply = xs.ending ? xs.ending != 2 : 1;   /* (an answer given: sent once more; else kept, as leaving does) */
     for (int k = 0; k < 2; k++) {
         if (apply) live_cmd("xs_commit %d %d %s", xs.sid, xs.seq, xs.name); else live_cmd("xs_cancel %d %s", xs.sid, xs.name);
     }

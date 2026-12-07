@@ -315,7 +315,7 @@ Every view as a tile (its key under the name), the extensions' pages (section 19
 - **Audio from Live**: on / off, Channel (which of Live's audio channels), Buffer (Auto, or 40-300 ms), Output (the MPC's
   outputs or paired headphones), State.
 - **Bluetooth**: Devices (the Bluetooth page), Headphones Volume.
-- **Editing**: Confirm deleting; Leaving unapplied tools (Ask, Apply, Discard: section 19).
+- **Editing**: Confirm deleting.
 - **About**: the build.
 The rows with gold numbers are on the Q-Links (three banks); Erase + a Q-Link sets a row to its default.
 
@@ -490,19 +490,18 @@ extension points and how to build one: [extensions.md](extensions.md).
   its steps, one per tick, until the clip is as it was (at most one undo per write); Apply then writes the last result
   as one named step. The MPC waits for that ("XS ending" while it lasts) and then says "Applied" / "Discarded".
 - **Leaving otherwise** (another view, track or tab, Exit, Power off, or an edit that would make another undo step,
-  which waits in the script meanwhile) asks **Apply / Discard** on a sheet, or does what Settings > Leaving unapplied
-  tools says; the sheet's "Don't ask again" makes its answer that setting. Live is never left half done: lrmpc ending
-  without a word applies the setting (Ask: Discard), and the script ends a session whose MPC went silent the same way.
+  which waits in the script meanwhile) keeps the result, as Apply: only Cancel discards, and nothing asks. Live is
+  never left half done: lrmpc ending without a word applies, and the script applies a session whose MPC went silent.
   A change made in Live's own window while a tool is open stays: the undos stop short of it, Apply sets the result
   over the clip as it is then, Cancel writes the original notes back, each as one step.
 - **State**: an extension may keep state for every Set or for the open Set only; it is kept on the MPC by the Set's
   file and never written into the Set.
 - **Pages**: an extension can have a page of its own over both panes, drawn by itself (its artwork, its controls), with
   its buttons on the action row and its own Q-Link banks: a page alone is a tile on Home; a Generate (or Transform)
-  tool can open its page in place of the parameter cells, and its session (Apply, Cancel, the leave sheet) is the
-  same. A Generate page can offer **Keep + Next** among its own buttons (Melody Gen does): Apply, the clip's time again right after it on every track (Session: its
-  scene; or the clip alone), never over another clip, and the page goes on in the clip's copy with a new roll
-  (extensions.md, section 5).
+  tool can open its page in place of the parameter cells, and its session (Apply, Cancel, leaving applies) is the
+  same. A Generate page can offer **Keep + Next** among its own buttons (Melody Gen does): Apply, the clip again right after itself (arrangement: at its end, never
+  over another clip; Session: the slot below, a new scene there when it is taken), and the page goes on in the copy
+  with a new roll (extensions.md, section 5).
 
 ### Planned extension points (not built)
 Ideas for further points; the interface is open for them, nothing of this exists yet:

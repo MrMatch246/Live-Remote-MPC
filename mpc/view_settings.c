@@ -7,9 +7,7 @@
  *   Selection   Follow Live: off (default), the MPC's selection is its own; on, the MPC and Live's window share one
  *               (one person at both: the MPC takes Live's selected track and device, and selects in Live)
  *   Editing     Confirm deleting: on (default), Erase on notes and Delete (Shift + Copy) ask first (ui.c ui_confirm);
- *               the sheet's "Don't ask again" turns it off. Leaving unapplied tools: Ask (default), Apply or Discard
- *               when a Transform / Generate result is left without Apply or Cancel (ext_host.c); the leave sheet's
- *               "Don't ask again" sets it to the answer
+ *               the sheet's "Don't ask again" turns it off
  *   Audio       Audio from Live (Link Audio), Channel, Buffer, Output (the MPC's outputs or paired Bluetooth headphones;
  *               a press or a tap on Bluetooth opens the Bluetooth page, view_bluetooth.c), its state
  *   Connection  Mac, Live, Helper, Script, Live's version;  Bluetooth: the headphones' state;  About: Live Remote's build
@@ -20,11 +18,10 @@
 
 static const struct viewdef vw_bluetooth;   /* view_bluetooth.c */
 enum { ST_PADCOL, ST_KEYLINK, ST_COLOUR, ST_FOLLOW, ST_AUDIO, ST_CHANNEL, ST_BUFFER, ST_OUTPUT, ST_BTVOL, ST_CONFIRM,
-       ST_XLEAVE, ST_NEDIT };   /* as shown */
+       ST_NEDIT };   /* as shown */
 static const char *const st_label[ST_NEDIT] = {"Pad Colours", "Pads follow Key", "Colour Brightness", "Follow Live",
                                                "Audio from Live", "Channel", "Buffer", "Output", "Headphones Volume",
-                                               "Confirm deleting", "Leaving unapplied tools"};
-static const char *const st_xleave[3] = {"Ask", "Apply", "Discard"};
+                                               "Confirm deleting"};
 static int ui_confirm_on;   /* ui.c: Erase / Delete ask first */
 #define ST_NBANK ((ST_NEDIT + 3) / 4)
 #define ST_HIT_BTPAGE 100   /* a hit that opens the Bluetooth page */
@@ -77,8 +74,8 @@ static void settings_save(void) {
     FILE *f = fopen("/data/liveremote/settings.conf", "w");
     if (f) {
         fprintf(f, "colour %.2f\npad_layout %d\npad_chromatic %d\nkey_view %d\nkey_link %d\npad_colours %d\nrepeat_rate %d\n"
-                "follow_live %d\nconfirm_delete %d\ntool_leave %d\npreset_autoload %d\n", gamma_now, pads_layout, pads_chrom, pr_keyv,
-                key_link, pads_scheme, pads_repeat_rate, follow_live, ui_confirm_on, xs_leave_policy, pp_autoload);
+                "follow_live %d\nconfirm_delete %d\npreset_autoload %d\n", gamma_now, pads_layout, pads_chrom, pr_keyv,
+                key_link, pads_scheme, pads_repeat_rate, follow_live, ui_confirm_on, pp_autoload);
         fclose(f);
     }
 }
@@ -101,7 +98,7 @@ static void settings_load(void) {   /* at start (ui_init): LR_GAMMA still wins, 
         else if (!strcmp(k, "repeat_rate")) pads_repeat_rate = bnd((int)v, 0, 7);
         else if (!strcmp(k, "follow_live")) follow_live = !!(int)v;
         else if (!strcmp(k, "confirm_delete")) ui_confirm_on = !!(int)v;
-        else if (!strcmp(k, "tool_leave")) xs_leave_policy = bnd((int)v, XSL_ASK, XSL_DISCARD);
+        /* tool_leave (Leaving unapplied tools, until): ignored, dropped at the next save; leaving a tool keeps it */
         else if (!strcmp(k, "preset_autoload")) pp_autoload = !!(int)v;
     }
     fclose(f);
@@ -145,7 +142,6 @@ static void settings_change(int row, int d) {
     case ST_BTVOL: bt_vol_change(d); break;   /* (the MPC's outputs: the hardware volume knob) */
     case ST_FOLLOW: if ((d > 0) != follow_live) { follow_set(d > 0); settings_save(); } break;
     case ST_CONFIRM: if ((d > 0) != ui_confirm_on) { ui_confirm_on = d > 0; settings_save(); } break;
-    case ST_XLEAVE: { int v = bnd(xs_leave_policy + d, XSL_ASK, XSL_DISCARD); if (v != xs_leave_policy) { xs_leave_policy = v; settings_save(); } break; }
     case ST_KEYLINK: key_link_set(d > 0); break;
     case ST_PADCOL: pads_scheme = bnd(pads_scheme + d, 0, PCS_N - 1); settings_save(); break;
     }
@@ -163,7 +159,6 @@ static void settings_value(int row, char *b, size_t n) {
         break;
     case ST_FOLLOW: snprintf(b, n, "%s", follow_live ? "On" : "Off"); break;
     case ST_CONFIRM: snprintf(b, n, "%s", ui_confirm_on ? "On" : "Off"); break;
-    case ST_XLEAVE: snprintf(b, n, "%s", st_xleave[bnd(xs_leave_policy, 0, 2)]); break;
     case ST_OUTPUT: snprintf(b, n, "%s", bt.out[0] ? bt_name(bt.out) : "MPC outputs"); break;
     case ST_BTVOL: if (bt.out[0] && bt.vol >= 0) btvol_text(bt.vol, bt.volmode, b, n); else snprintf(b, n, "Volume knob"); break;
     case ST_KEYLINK: snprintf(b, n, "%s", key_link ? "On" : "Off"); break;
@@ -178,7 +173,6 @@ static double settings_norm(int row) {
     case ST_BUFFER: return au_want.buf <= 0 ? 0 : (au_want.buf - 20) / 280.0;
     case ST_FOLLOW: return follow_live;
     case ST_CONFIRM: return ui_confirm_on;
-    case ST_XLEAVE: return xs_leave_policy / 2.0;
     case ST_BTVOL: return bt.out[0] && bt.vol >= 0 ? bt.vol / (double)BTVOL_MAX : 0;
     case ST_OUTPUT: { int idx[BT_MAXDEV + 1], n = settings_outputs(idx, BT_MAXDEV + 1); return n > 1 ? settings_output_at() / (double)(n - 1) : 0; }
     case ST_KEYLINK: return key_link;
@@ -334,8 +328,7 @@ static void settings_draw(int x0, int y0, int w, int h, int focused) {
         y = settings_row(rx, y, cw, ST_BTVOL) + 8;
     }
     y = settings_head(rx, y, cw, "Editing");
-    y = settings_row(rx, y, cw, ST_CONFIRM);
-    y = settings_row(rx, y, cw, ST_XLEAVE) + 8;
+    y = settings_row(rx, y, cw, ST_CONFIRM) + 8;
     {   /* About: the build, at the column's foot */
         char ab[96]; snprintf(ab, sizeof ab, "Live Remote %s", LR_BUILD);
         int aw = text_width(&font_light19, ab); if (aw > cw) aw = cw;
@@ -368,7 +361,6 @@ static void settings_press(void) {   /* the selected setting one step on (round)
     if (r == ST_AUDIO) settings_change(r, au_want.on ? -1 : 1);
     else if (r == ST_FOLLOW) settings_change(r, follow_live ? -1 : 1);
     else if (r == ST_CONFIRM) settings_change(r, ui_confirm_on ? -1 : 1);
-    else if (r == ST_XLEAVE) settings_change(r, xs_leave_policy == XSL_DISCARD ? -2 : 1);
     else if (r == ST_KEYLINK) settings_change(r, key_link ? -1 : 1);
     else if (r == ST_PADCOL) settings_change(r, pads_scheme == PCS_N - 1 ? -(PCS_N - 1) : 1);
     else if (r == ST_COLOUR) settings_change(r, settings_colour_level() == 7 ? -6 : 1);
@@ -387,7 +379,6 @@ static int settings_qreset(int q) {
     case ST_COLOUR: gamma_now = 0.7; settings_save(); break;
     case ST_FOLLOW: settings_change(r, follow_live ? -1 : 0); break;
     case ST_CONFIRM: settings_change(r, ui_confirm_on ? 0 : 1); break;
-    case ST_XLEAVE: settings_change(r, -xs_leave_policy); break;
     case ST_BUFFER: au_want.buf = 0; au_cmd("buf 0"); au_save(); break;
     case ST_OUTPUT: if (bt.out[0]) settings_change(r, -settings_output_at()); break;
     default: return 0;
@@ -432,7 +423,7 @@ static const char *const settings_help[] = {
     "Wheel press", "a switch: on / off; a list: the next value; Output: the Bluetooth page",
     "Tap", "a row's arrows or switch; Devices or the headphones' row: the Bluetooth page",
     "Q-Links", "the rows with gold numbers",
-    "Q-Link key", "rows 1-4, 5-8, 9-11 (Shift: back)",
+    "Q-Link key", "rows 1-4, 5-8, 9-10 (Shift: back)",
     "Erase + Q-Link", "the row's default",
     "#Pads, Display, Selection", "",
     "Pad Colours", "the melodic pads: Rainbow + Keys (a piano's black keys darker), Rainbow, Piano",
@@ -451,7 +442,6 @@ static const char *const settings_help[] = {
     "Devices", "the Bluetooth page: pair, choose and forget headphones",
     "Headphones Volume", "Bluetooth headphones only, kept in step with their own buttons; the MPC's outputs: its volume knob",
     "Confirm deleting", "on: Erase on notes and Delete of clips, tracks, devices and scenes ask first",
-    "Leaving unapplied tools", "a Transform / Generate result left without Apply or Cancel: Ask, Apply or Discard",
     "About", "this Live Remote's build, at the foot of the page",
     NULL};
 static const struct viewdef vw_settings = {

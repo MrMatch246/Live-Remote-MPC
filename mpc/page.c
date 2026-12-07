@@ -8,9 +8,9 @@
  *   - a Generate (or Transform) tool with LRX_T_OWN_PAGE: the page is its session's (ext_host.c xs): it opens when the
  *     tool is picked, its changes are written into Live at once as always; the wheel press (when the page does not use
  *     it) is Apply, - is Cancel, the action row adds Re-roll, Apply and Cancel after the page's own buttons; the session's
- *     end (Apply, Cancel, the leave sheet) closes it. A Generate page may offer Keep + Next on its own
- *     (LRX_CMD_KEEP_NEXT[_CLIP]): Apply, the clip's time (or the clip alone) again right after it, and the page goes
- *     on in the clip's copy with a new roll (ext_host.c);
+ *     end (Apply, Cancel, or leaving it, which applies) closes it. A Generate page may offer Keep + Next on its own
+ *     (LRX_CMD_KEEP_NEXT): Apply, the clip again right after itself, and the page goes on in the copy with a new
+ *     roll (ext_host.c);
  *   - an LRX_PAGE tool: a tile on Home opens it; its parameters are its own (remembered), - closes it. */
 
 static struct {
@@ -165,7 +165,7 @@ static void xp_command(void *h, int32_t cmd) {
     case LRX_CMD_REROLL: if (mine_session) xs_reroll(); break;
     case LRX_CMD_APPLY: if (mine_session) xs_end(1); break;
     case LRX_CMD_CANCEL: if (mine_session) xs_end(0); break;
-    case LRX_CMD_KEEP_NEXT: case LRX_CMD_KEEP_NEXT_CLIP: if (mine_session) xs_keep_next(cmd == LRX_CMD_KEEP_NEXT_CLIP); break;
+    case LRX_CMD_KEEP_NEXT: if (mine_session) xs_keep_next(); break;
     case LRX_CMD_CLOSE:
         if (mine_session) xs_end(0);
         else if (xp.open && xp.standalone && xh_tool[xp.tool].ext == e && ui_overlay_is(&vw_xpage)) ui_back();

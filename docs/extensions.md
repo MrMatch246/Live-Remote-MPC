@@ -115,14 +115,14 @@ An extension's own page over both panes (as Home or Settings), drawn entirely by
   value text, position of the arc), `turn()`, `bank_name()`. The keys keep their meaning; nothing outside the page
   changes.
 - Host services: `set_value()` (one of the tool's declared parameters) and `command()`: `LRX_CMD_RUN`,
-  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`, `LRX_CMD_KEEP_NEXT` and `LRX_CMD_KEEP_NEXT_CLIP` (section 5).
+  `LRX_CMD_REROLL`, `LRX_CMD_APPLY`, `LRX_CMD_CANCEL`, `LRX_CMD_CLOSE`, `LRX_CMD_KEEP_NEXT` (section 5).
 - **An `LRX_PAGE` tool** is a tile on Home; - closes its page.
 - **A Transform / Generate tool with `LRX_T_OWN_PAGE`** opens its page in place of the parameter cells, from the
   same places (the Clip view's tab, the Session, the Song). The session is the same: `run()` may return -1 until the
   page has chosen what to make (nothing is written until then); when the page changes what it makes it asks the host
   to run again (`LRX_CMD_RUN`, or `LRX_CMD_REROLL` for a new roll), and the result is in Live at once. The action row
   adds Re-roll, Apply and Cancel after the page's own buttons; the wheel press (unless the page takes it) is Apply,
-  - is Cancel, leaving the page otherwise asks Apply / Discard; the session's end closes the page.
+  - is Cancel, leaving the page otherwise applies (only Cancel discards); the session's end closes the page.
 
 ### What "not offered yet" means
 The host loads tools of Pad mode and Perform and checks them now as it will use them (a pad mode needs `pad()` and
@@ -140,22 +140,17 @@ The host owns it; a tool only computes.
    **Cancel** takes it back: the notes come back exactly (their ids too), a new clip is deleted. Live keeps writes made
    seconds apart in steps of their own, so the script undoes the session's steps at its end and Apply writes the last
    result once; the MPC shows "Applied" / "Discarded" when that is done.
-4. Leaving the tool otherwise asks Apply / Discard (or follows Settings > Leaving unapplied tools); see
-   design.md, section 19.
-5. **Keep + Next** (a Generate page's own button): Apply, then as a step of its own the clip's time again right after
-   it, and the same tool, its page and its state go on in a new session on the clip's copy with a new seed; the
-   tool's optional `next()` sets up rolls that are not the seed's (Melody Gen: new chords, a new groove).
-   - `LRX_CMD_KEEP_NEXT`, the whole time ("Duplicate time"): every track's clips (and parts of clips) in the span are
-     copied right after it, so what plays with the clip goes on with its copy. The span is the clip's, or the
-     arrangement loop's when the loop covers the clip (the loop then moves on with it). Live's API cannot insert time:
-     nothing later moves and nothing is overwritten; a track with a clip in that place keeps it and gets no copy, and
-     the clip's own track must be free there (else: applied, no next clip, the page closes). Session: Live's
-     Duplicate Scene ("Session: Duplicate scene"), the new scene right below.
-   - `LRX_CMD_KEEP_NEXT_CLIP`, the clip alone ("<track>: Duplicate clip"): at the clip's end, never over another clip;
-     a loop on exactly the clip moves on with it. Session: the next free slot below (a new scene right below when
-     none is free).
-   A playing Session clip hands over to its copy (its scene, or the clip). Undo takes back the copy's result, then
-   the duplicate, then the kept result, each in turn.
+4. Leaving the tool otherwise (another view, track or tab, Exit, Power off, an edit that makes an undo step of its own)
+   keeps the result, as Apply; only Cancel discards. See design.md, section 19.
+5. **Keep + Next** (a Generate page's own button: `command(LRX_CMD_KEEP_NEXT)`): Apply, then as a step of its own
+   ("<track>: Duplicate clip") the clip again right after itself, and the same tool, its page and its state go on in a
+   new session on the copy with a new seed; the tool's optional `next()` sets up rolls that are not the seed's (Melody
+   Gen: new chords, a new groove). Everything else stays and keeps playing.
+   - Arrangement: Live's duplicate at the clip's end; a clip in that place is never overwritten (applied, no next
+     clip, the page closes). An arrangement loop that covers the clip moves on by its length, onto the copy.
+   - Session: the slot directly below gets the copy (same length); when it holds a clip, a new scene is inserted right
+     below for it. A playing clip hands over to its copy (launched as a press of it).
+   Undo takes back the copy's result, then the duplicate, then the kept result, each in turn.
 
 ## 6. State
 `lrx_host` offers small persistent blobs per extension (up to 64 KB each), by key:

@@ -78,7 +78,7 @@ static void home_leave(int how) {   /* Exit or Power off confirmed: Live lets go
     home_quit = how;
 #endif
 }
-static void home_confirmed(void) {   /* a tool's result not applied: Apply / Discard first (ext_host.c), then leave */
+static void home_confirmed(void) {   /* a tool's result not applied: it is kept (Apply, ext_host.c), then leave */
     int how = home.confirm == HOME_POWER ? HOME_QUIT_POWEROFF : HOME_QUIT_EXIT;
     xs_leave(home_leave, how);
 }
