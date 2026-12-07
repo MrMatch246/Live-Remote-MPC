@@ -814,8 +814,10 @@ static void serum_line(char *line, void *arg) {   /* location, name, extension, 
     struct serum_arg *a = arg; char *f[4]; int n = 0;
     for (char *s = line; n < 4; ) { f[n++] = s; s = strchr(s, '\t'); if (!s) break; *s++ = 0; }
     if (n < 4) return;
-    char path[3000]; snprintf(path, sizeof path, "%s/Presets/%s/%s%s%s", a->dir, f[0], f[1], f[2][0] ? "." : "", f[2]);
+    char path[3000], real[3000]; snprintf(path, sizeof path, "%s/Presets/%s/%s%s%s", a->dir, f[0], f[1], f[2][0] ? "." : "", f[2]);
     rate_add(a->out, path, atoi(f[3]), 0);
+    plat_real_path(path, real, sizeof real);   /* a linked folder in it (Serum 1's presets, "S1 Presets"): the file is */
+    if (strcmp(real, path)) rate_add(a->out, real, atoi(f[3]), 0);   /* indexed where it really is */
 }
 static void serum_rates(const char *dir, void *arg) {
     char db[2100]; snprintf(db, sizeof db, "%s/System/presets.db", dir);
